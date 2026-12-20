@@ -10,6 +10,10 @@ Sheet format (plain monospaced text, whitespace preserved exactly):
     e|-----0---|
     B|---1-----|
     Line with [Am]inline [G]chords
+    [01:23.45] Text with a time tag
+
+A line may start with an LRC time tag. It holds the playback position of the line, is kept
+out of the displayed text and does not affect how the rest of the line is classified.
 
 Line kinds:
     section  - a line containing only "[Name]" where Name is not a chord
@@ -39,6 +43,7 @@ from app.music.theory import (
 SECTION_RE = re.compile(r"^\s*\[([^\]\n]{1,60})\]\s*$")
 TAB_RE = re.compile(r"^\s*[A-Ga-g][#b]?\s*[|:][-0-9hpbr/\\~|x()\s.<>^*=]*$")
 INLINE_RE = re.compile(r"\[([^\]\s]{1,24})\]")
+TIME_TAG_RE = re.compile(r"^\[(\d{1,3}):([0-5]\d(?:\.\d{1,3})?)\] ?")
 TOKEN_RE = re.compile(r"\S+")
 MARKER_RE = re.compile(r"^(\|+|:?\|\|?:?|-+|/|%|\.+|\(?x\d+\)?|\(?\d+x\)?|N\.?C\.?|\(|\))$", re.IGNORECASE)
 
@@ -56,6 +61,7 @@ class SheetLine:
     text: str
     segments: list[Segment] = field(default_factory=list)
     section: str | None = None
+    time: float | None = None  # seconds, from the line's time tag
 
 
 @dataclass
@@ -74,7 +80,22 @@ def _strip_parens(token: str) -> tuple[str, str, str]:
     return prefix, core, suffix
 
 
+def split_time_tag(line: str) -> tuple[float | None, str]:
+    """Separate a leading "[mm:ss.xx] " tag from the line: (seconds or None, remaining text)."""
+    match = TIME_TAG_RE.match(line)
+    if not match:
+        return None, line
+    return int(match.group(1)) * 60 + float(match.group(2)), line[match.end() :]
+
+
+def format_time_tag(seconds: float) -> str:
+    """Fixed-width tag, so a chord line and the lyric line below it stay aligned in the editor."""
+    centiseconds = max(0, round(seconds * 100))
+    return f"[{centiseconds // 6000:02d}:{centiseconds // 100 % 60:02d}.{centiseconds % 100:02d}] "
+
+
 def classify_line(line: str) -> str:
+    line = split_time_tag(line)[1]
     if not line.strip():
         return "blank"
     section = SECTION_RE.match(line)
@@ -158,7 +179,8 @@ def _inline_line(line: str, semitones: int, spelling: Spelling, key: Key | None,
 def extract_chords(text: str) -> list[str]:
     """All chord labels in the sheet, in order of appearance (duplicates kept)."""
     chords: list[str] = []
-    for line in text.splitlines():
+    for raw in text.splitlines():
+        line = split_time_tag(raw)[1]
         kind = classify_line(line)
         if kind == "chord":
             for token in TOKEN_RE.findall(line):
@@ -168,6 +190,29 @@ def extract_chords(text: str) -> list[str]:
         elif kind == "inline":
             chords.extend(m.group(1) for m in INLINE_RE.finditer(line) if is_chord(m.group(1)))
     return chords
+
+
+def replace_chords(text: str, labels: list[str]) -> str:
+    """Rewrite the sheet's chords, in order, with `labels` (one per chord), keeping the columns."""
+    remaining = iter(labels)
+    output: list[str] = []
+    for raw in text.split("\n"):
+        tag = raw[: len(raw) - len(split_time_tag(raw)[1])]
+        line = raw[len(tag) :]
+        kind = classify_line(line)
+        if kind == "chord":
+            row = ""
+            for match in TOKEN_RE.finditer(line):
+                token = match.group(0)
+                if not MARKER_RE.match(token):
+                    prefix, _, suffix = _strip_parens(token)
+                    token = prefix + next(remaining) + suffix
+                row = row.ljust(max(match.start(), len(row) + (1 if row else 0))) + token
+            line = row
+        elif kind == "inline":
+            line = INLINE_RE.sub(lambda m: f"[{next(remaining)}]" if is_chord(m.group(1)) else m.group(0), line)
+        output.append(tag + line)
+    return "\n".join(output)
 
 
 def unique_chords(labels: list[str]) -> list[str]:
@@ -201,7 +246,7 @@ def find_sections(text: str) -> list[SectionSpan]:
         if classify_line(line) == "section":
             if spans:
                 spans[-1].line_count = index - spans[-1].start_line
-            title = SECTION_RE.match(line).group(1).strip()  # type: ignore[union-attr]
+            title = SECTION_RE.match(split_time_tag(line)[1]).group(1).strip()  # type: ignore[union-attr]
             spans.append(SectionSpan(title, index, 0))
     if spans:
         spans[-1].line_count = len(lines) - spans[-1].start_line
@@ -226,7 +271,7 @@ def render_sheet(
     current_section: str | None = None
     # Keep trailing empty line semantics identical to the input.
     for raw in text.split("\n"):
-        line = raw.rstrip("\r")
+        time, line = split_time_tag(raw.rstrip("\r"))
         kind = classify_line(line)
         if kind == "section":
             current_section = SECTION_RE.match(line).group(1).strip()  # type: ignore[union-attr]
@@ -241,4 +286,5 @@ def render_sheet(
             lines.append(sheet_line)
         else:
             lines.append(SheetLine(kind, line, [Segment(line)] if line else [], current_section))
+        lines[-1].time = time
     return lines, key

@@ -47,6 +47,7 @@ class SheetLineOut(BaseModel):
     text: str
     segments: list[SegmentOut]
     section: str | None
+    time: float | None = None
 
 
 class SectionOut(BaseModel):

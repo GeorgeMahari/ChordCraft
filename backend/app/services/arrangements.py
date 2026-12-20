@@ -206,6 +206,18 @@ def set_events(arrangement: Arrangement, events: list[ResolvedEvent]) -> None:
         arrangement.chord_events.remove(row)
 
 
+def update_sheet_chords(arrangement: Arrangement, events: list[ResolvedEvent]) -> None:
+    """Carry chords corrected on the timeline into the sheet text.
+
+    Only when sheet and timeline were in step (same chords, same order) and still have the same
+    number of chords; otherwise the text is the author's own layout and is left alone.
+    """
+    before = [e.chord_name for e in current_events(arrangement) if e.chord_name not in NO_CHORD_LABELS]
+    after = [e.chord_name for e in events if e.chord_name not in NO_CHORD_LABELS]
+    if before != after and len(before) == len(after) and sheet_mod.extract_chords(arrangement.tablature_content) == before:
+        arrangement.tablature_content = sheet_mod.replace_chords(arrangement.tablature_content, after)
+
+
 def current_events(arrangement: Arrangement) -> list[ResolvedEvent]:
     return [
         ResolvedEvent(e.chord_name, e.start_time_seconds, e.duration_seconds, e.section_title, e.source_type, e.confidence_score)
@@ -372,7 +384,7 @@ def build_sheet_view(
         semitones=semitones,
         key=render_chord(shown_key, naming) if shown_key else None,
         lines=[
-            SheetLineOut(kind=l.kind, text=l.text, segments=[SegmentOut(text=s.text, chord=s.chord, value=s.value) for s in l.segments], section=l.section)
+            SheetLineOut(kind=l.kind, text=l.text, segments=[SegmentOut(text=s.text, chord=s.chord, value=s.value) for s in l.segments], section=l.section, time=l.time)
             for l in lines
         ],
         sections=[SheetSectionOut(title=s.title, start_line=s.start_line, line_count=s.line_count) for s in sheet_mod.find_sections(text)],

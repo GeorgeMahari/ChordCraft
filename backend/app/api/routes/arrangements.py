@@ -331,6 +331,7 @@ def replace_chord_events(arrangement_id: int, payload: ChordEventsReplace, db: D
     svc.require_owner(arrangement, user)
     svc.check_version(arrangement, payload.expected_version)
     events = svc.preserve_existing_sources(arrangement, payload.chord_events)
+    svc.update_sheet_chords(arrangement, events)
     svc.set_events(arrangement, events)
     svc.refresh_derived(arrangement)
     svc.commit_new_version(db, arrangement, user, payload.change_summary)
