@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import type { EventSource } from "../../lib/types";
 import { formatTime } from "../../lib/format";
 import { useT } from "../../i18n";
+import { NO_CHORD } from "../../lib/timeline";
 
 export interface TimelineEvent {
   key: string;
@@ -53,7 +54,7 @@ export function ChordTimeline({ events, activeIndex, markIndex, onSeek }: Props)
                   : "border-border bg-surface-2 hover:border-accent/50"
             }`}
           >
-            <span className={`font-mono text-base font-semibold ${active ? "" : "text-chord"}`}>{event.label}</span>
+            <span className={`font-mono text-base font-semibold ${active ? "" : "text-chord"}`}>{event.chord === NO_CHORD ? "—" : event.label}</span>
             <span className={`text-[11px] tabular-nums ${active ? "text-on-accent/80" : "text-subtle"}`}>{formatTime(event.start, true)}</span>
             {auto && <span className={`text-[10px] ${active ? "text-on-accent/80" : "text-warning"}`}>auto</span>}
           </button>
