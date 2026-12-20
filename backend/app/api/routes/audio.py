@@ -26,7 +26,7 @@ from app.core.errors import AppError, bad_request, not_found
 from app.core.ratelimit import limiter
 from app.db.models import AnalysisJob
 from app.schemas.arrangements import validate_chord_label
-from app.schemas.common import NamingOption, StrictInput
+from app.schemas.common import NamingOption, SpellingOption, StrictInput
 from app.schemas.music import SheetView
 from app.services.arrangements import build_sheet_view
 
@@ -114,6 +114,7 @@ class SheetRequest(StrictInput):
     key: str | None = Field(default=None, max_length=16)
     semitones: int = Field(default=0, ge=-48, le=48)
     naming: NamingOption = "standard"
+    spelling: SpellingOption = "auto"
 
 
 class SheetResponse(BaseModel):
@@ -289,4 +290,4 @@ def sheet(payload: SheetRequest, _: CurrentUser) -> SheetResponse:
         [EstimatedChord(e.chord, e.start, e.end, None, bar=e.bar) for e in payload.events],
         [LyricLine(line.text, line.start, line.end, [LyricWord(w.text, w.start, w.end) for w in line.words]) for line in payload.lines],
     )
-    return SheetResponse(text=text, view=build_sheet_view(text, payload.semitones, "auto", payload.naming, payload.key))
+    return SheetResponse(text=text, view=build_sheet_view(text, payload.semitones, payload.spelling, payload.naming, payload.key))
