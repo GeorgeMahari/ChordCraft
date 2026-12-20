@@ -36,9 +36,10 @@ class Settings(BaseSettings):
     )
     cookie_secure: bool = Field(default=False, alias="CHORDCRAFT_COOKIE_SECURE")
     session_hours: int = Field(default=336, alias="CHORDCRAFT_SESSION_HOURS")
-    max_upload_mb: int = Field(default=25, alias="CHORDCRAFT_MAX_UPLOAD_MB")
+    max_upload_mb: int = Field(default=80, alias="CHORDCRAFT_MAX_UPLOAD_MB")
     max_analysis_seconds: int = Field(default=600, alias="CHORDCRAFT_MAX_ANALYSIS_SECONDS")
     analysis_workers: int = Field(default=1, alias="CHORDCRAFT_ANALYSIS_WORKERS")
+    models_dir_override: Path | None = Field(default=None, alias="CHORDCRAFT_MODELS_DIR")
     youtube_api_key: str | None = Field(default=None, alias="YOUTUBE_API_KEY")
     expose_system_info: bool = Field(default=True, alias="CHORDCRAFT_EXPOSE_SYSTEM_INFO")
     # Max JSON request body for non-upload endpoints.
@@ -53,6 +54,11 @@ class Settings(BaseSettings):
     def tmp_dir(self) -> Path:
         """Disposable analysis files. Never served publicly."""
         return self.resolved_data_dir / "tmp"
+
+    @property
+    def models_dir(self) -> Path:
+        """Downloaded pretrained models. Safe to delete; they are fetched again when needed."""
+        return self.models_dir_override or self.resolved_data_dir / "models"
 
     @property
     def backup_dir(self) -> Path:

@@ -1,0 +1,12 @@
+# Pretrained models for chords, beats, voice separation and lyrics (CPU build, about 1.5 GB installed).
+# Optional: without these the classical estimator from requirements-audio.txt is used.
+# Needs FFmpeg on PATH. Licences of the code and weights: docs/AUDIO_ENGINE.md
+# For the CPU build on Linux, also pass:
+# --extra-index-url https://download.pytorch.org/whl/cpu
+-r requirements-audio.txt
+torch==2.16.0
+torchaudio==2.11.1
+demucs==4.1.0
+beat-this==1.1.0
+lv-chordia==1.1.0
+faster-whisper==1.2.1
