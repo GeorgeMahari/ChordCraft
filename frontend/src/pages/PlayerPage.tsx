@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, Flag, Flag as MarkIcon, Pause, Play, Plus, Rewind, FastForward, Save, Trash2, Undo2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileAudio, Flag, Flag as MarkIcon, Plus, Save, Trash2, Undo2 } from "lucide-react";
 import { ApiError, api, errorMessage } from "../lib/api";
 import type { ArrangementDetail, SongDetail, VideoInfo } from "../lib/types";
 import { useT } from "../i18n";
@@ -9,6 +9,9 @@ import { useAuth } from "../stores/auth";
 import { formatTime, parseTime } from "../lib/format";
 import { useArrangement, useInvalidateArrangement } from "../lib/hooks";
 import { activeEventIndex, useYouTubePlayer } from "../lib/youtube";
+import { arrangementKey, loadAudio, removeAudio, saveAudio } from "../lib/audioStore";
+import { useLocalAudio, withOffset } from "../lib/playback";
+import { NO_CHORD } from "../lib/timeline";
 import { Badge, Card } from "../components/ui/Card";
 import { Button, IconButton } from "../components/ui/Button";
 import { Dialog } from "../components/ui/Dialog";
@@ -20,6 +23,11 @@ import { ChordPanel } from "../components/music/ChordPanel";
 import { ArrangementPicker } from "../components/player/ArrangementPicker";
 import { ChordTimeline, type TimelineEvent } from "../components/player/ChordTimeline";
 import { Metronome } from "../components/player/Metronome";
+import { OffsetControl, useVideoOffset } from "../components/player/OffsetControl";
+import { SyncedSheet, isSynced } from "../components/player/SyncedSheet";
+import { Transport } from "../components/player/Transport";
+import { YouTubeFrame } from "../components/player/YouTubeFrame";
+import { Segmented } from "../components/ui/Segmented";
 
 let keySeq = 0;
 const key = () => `ev-${keySeq++}`;
@@ -36,6 +44,13 @@ function toTimeline(a: ArrangementDetail): TimelineEvent[] {
     section: e.section_title,
   }));
 }
+
+/** Unsaved edits always start from the stored chords, never from a transposed view of them. */
+function toDraft(a: ArrangementDetail): TimelineEvent[] {
+  return toTimeline(a).map((e, i) => ({ ...e, chord: a.chord_events[i]!.chord_name, label: a.chord_events[i]!.chord_name }));
+}
+
+const chordLabel = (event: TimelineEvent | null) => (!event || event.chord === NO_CHORD ? "—" : event.label);
 
 function VideoPicker({ song, onPick }: { song: SongDetail | undefined; onPick: (id: string) => void }) {
   const t = useT();
@@ -117,7 +132,29 @@ export default function PlayerPage() {
   const song = useQuery({ queryKey: ["song", songId], queryFn: () => api<SongDetail>(`/api/songs/${songId}`), enabled: !!songId });
   const videoId = params.get("v") ?? song.data?.media[0]?.external_id ?? null;
   const video = useQuery({ queryKey: ["video", videoId], queryFn: () => api<VideoInfo>(`/api/youtube/videos/${videoId}`), enabled: !!videoId, staleTime: Infinity });
-  const yt = useYouTubePlayer(videoId);
+  // The player's container exists only once the arrangement is on screen.
+  const yt = useYouTubePlayer(arrangement.data ? videoId : null);
+  const [offset, setOffset] = useVideoOffset(videoId, `arrangement-${id}`);
+
+  const [file, setFile] = useState<File | null>(null);
+  const [preferred, setPreferred] = useState<"file" | "youtube" | null>(null);
+  const fileKey = user && id !== null ? arrangementKey(user.id, id) : null;
+  useEffect(() => {
+    setFile(null);
+    setPreferred(null);
+    if (!fileKey) return;
+    let stale = false;
+    void loadAudio(fileKey).then((stored) => {
+      if (!stale && stored) setFile(stored);
+    });
+    return () => {
+      stale = true;
+    };
+  }, [fileKey]);
+  const local = useLocalAudio(file);
+  const source = preferred ?? (videoId || !file ? "youtube" : "file");
+  const playback = source === "file" ? local : withOffset(yt, offset);
+  const canPlay = (source === "file" ? file !== null : videoId !== null) && playback.status !== "loading" && playback.status !== "error";
   const invalidate = useInvalidateArrangement();
 
   const [draft, setDraft] = useState<TimelineEvent[] | null>(null);
@@ -135,18 +172,19 @@ export default function PlayerPage() {
   const events = draft ?? serverEvents;
   const starts = events.map((e) => e.start);
   const timedCount = starts.filter((s) => s !== null).length;
-  const active = activeEventIndex(starts, yt.time);
+  const active = activeEventIndex(starts, canPlay ? playback.time : -1);
   const current = events[active] ?? null;
   const upcoming = events.slice(active + 1, active + 4);
-  const diagramChord = selected ?? current?.chord ?? events[0]?.chord ?? null;
+  const diagramChord = selected ?? (current && current.chord !== NO_CHORD ? current : events.find((e) => e.chord !== NO_CHORD))?.chord ?? null;
+  const editable = isOwner && semitones === 0;
 
-  const editDraft = (update: (list: TimelineEvent[]) => TimelineEvent[]) => setDraft((prev) => update(prev ?? serverEvents.map((e) => ({ ...e, label: e.chord }))));
+  const editDraft = (update: (list: TimelineEvent[]) => TimelineEvent[]) => setDraft((prev) => update(prev ?? toDraft(arrangement.data!)));
 
   const mark = () => {
-    if (!isOwner || events.length === 0) return;
+    if (!editable || !canPlay || events.length === 0) return;
     const index = markIndex ?? 0;
     if (index >= events.length) return;
-    const now = Math.round(yt.currentTime() * 100) / 100;
+    const now = Math.max(0, Math.round(playback.currentTime() * 100) / 100);
     editDraft((list) => list.map((e, i) => (i === index ? { ...e, start: now } : e)));
     setMarkIndex(index + 1);
   };
@@ -180,9 +218,10 @@ export default function PlayerPage() {
       const target = e.target as HTMLElement;
       if (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
       if (e.key === "m" || e.key === "M") mark();
-      else if (e.key === "k") yt.status === "playing" ? yt.pause() : yt.play();
-      else if (e.key === "ArrowLeft" && e.altKey) yt.seek(yt.currentTime() - 5);
-      else if (e.key === "ArrowRight" && e.altKey) yt.seek(yt.currentTime() + 5);
+      else if (!canPlay) return;
+      else if (e.key === "k") playback.status === "playing" ? playback.pause() : playback.play();
+      else if (e.key === "ArrowLeft" && e.altKey) playback.seek(playback.currentTime() - 5);
+      else if (e.key === "ArrowRight" && e.altKey) playback.seek(playback.currentTime() + 5);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -216,22 +255,65 @@ export default function PlayerPage() {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="flex min-w-0 flex-col gap-4">
           <Card className="overflow-hidden">
-            {videoId ? (
-              <div className="relative aspect-video w-full bg-black">
-                <div ref={yt.containerRef} className="absolute inset-0 [&>iframe]:h-full [&>iframe]:w-full" />
-                {yt.status === "loading" && <div className="absolute inset-0 flex items-center justify-center text-sm text-white/70">{t.player.ytLoading}</div>}
-                {yt.status === "error" && (
-                  <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-white/80">
-                    {yt.error === "player" ? t.player.ytError : yt.error}
-                  </div>
+            {videoId && (
+              <div hidden={source !== "youtube"}>
+                <YouTubeFrame player={yt} />
+              </div>
+            )}
+            {!videoId && source === "youtube" && <div className="p-4 text-sm text-muted">{t.player.noVideo}</div>}
+            <div className="flex flex-col gap-3 border-t border-border p-4">
+              <div className="flex flex-wrap items-center gap-3">
+                {(videoId || preferred === "file") && (
+                  <Segmented
+                    label={t.player.playbackSource}
+                    value={source}
+                    onChange={(next) => {
+                      if (canPlay) playback.pause();
+                      setPreferred(next);
+                    }}
+                    options={[
+                      { value: "youtube", label: "YouTube" },
+                      { value: "file", label: t.player.sourceFile },
+                    ]}
+                  />
+                )}
+                {(source === "file" || !videoId) && (
+                  <>
+                    <label className="inline-flex min-h-10 min-w-0 cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface-2 px-4 text-sm font-medium transition-colors duration-150 focus-within:outline focus-within:outline-2 focus-within:outline-[var(--focus)] hover:bg-surface-3">
+                      <FileAudio size={16} className="shrink-0" aria-hidden="true" />
+                      <span className="truncate">{file ? file.name : t.player.chooseFile}</span>
+                      <input
+                        type="file"
+                        accept="audio/*,video/mp4,video/webm"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const picked = e.target.files?.[0];
+                          if (!picked) return;
+                          setFile(picked);
+                          setPreferred("file");
+                          if (fileKey) void saveAudio(fileKey, picked, picked.name);
+                        }}
+                      />
+                    </label>
+                    {file && fileKey && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          void removeAudio(fileKey);
+                          setFile(null);
+                        }}
+                      >
+                        {t.player.removeFile}
+                      </Button>
+                    )}
+                    <p className="w-full text-xs text-muted">{local.status === "error" && file ? t.player.fileError : t.player.fileHint}</p>
+                  </>
                 )}
               </div>
-            ) : (
-              <div className="p-6 text-sm text-muted">{t.player.noVideo}</div>
-            )}
-            <div className="flex flex-col gap-3 border-t border-border p-4">
-              {video.data && !video.data.metadata_available && <p className="text-xs text-subtle">{t.player.metadataUnavailable}</p>}
-              {video.data?.title && <p className="text-sm">{video.data.title} <span className="text-muted">· {video.data.channel}</span></p>}
+              {source === "youtube" && videoId && timedCount > 0 && <OffsetControl value={offset} onChange={setOffset} />}
+              {source === "youtube" && video.data && !video.data.metadata_available && <p className="text-xs text-subtle">{t.player.metadataUnavailable}</p>}
+              {source === "youtube" && video.data?.title && <p className="text-sm">{video.data.title} <span className="text-muted">· {video.data.channel}</span></p>}
               {song.data && song.data.media.length > 1 && (
                 <div className="flex flex-wrap gap-2">
                   {song.data.media.map((m) => (
@@ -247,27 +329,7 @@ export default function PlayerPage() {
 
           <Card className="p-4">
             <div className="flex flex-wrap items-center gap-4">
-              <div className="flex items-center gap-1">
-                <IconButton label={t.player.back5} onClick={() => yt.seek(yt.currentTime() - 5)} disabled={!videoId}>
-                  <Rewind size={18} />
-                </IconButton>
-                <IconButton
-                  variant="primary"
-                  size="lg"
-                  label={yt.status === "playing" ? t.player.pause : t.player.play}
-                  onClick={() => (yt.status === "playing" ? yt.pause() : yt.play())}
-                  disabled={!videoId || yt.status === "loading" || yt.status === "error"}
-                >
-                  {yt.status === "playing" ? <Pause size={22} /> : <Play size={22} />}
-                </IconButton>
-                <IconButton label={t.player.fwd5} onClick={() => yt.seek(yt.currentTime() + 5)} disabled={!videoId}>
-                  <FastForward size={18} />
-                </IconButton>
-              </div>
-              <span className="font-mono text-sm tabular-nums text-muted">
-                {formatTime(yt.time)} / {formatTime(yt.duration)}
-              </span>
-              <Badge tone={yt.status === "playing" ? "success" : "neutral"}>{yt.status === "playing" ? t.player.playing : t.player.paused}</Badge>
+              <Transport playback={playback} disabled={!canPlay} />
               {timedCount === events.length && events.length > 0 && (
                 <Badge tone="accent"><CheckCircle2 size={12} aria-hidden="true" /> {t.player.synced}</Badge>
               )}
@@ -276,7 +338,7 @@ export default function PlayerPage() {
             <div className="mt-5 grid gap-4 sm:grid-cols-[auto_1fr]">
               <div className="flex min-w-[9rem] flex-col items-center justify-center rounded-xl border border-accent/40 bg-accent-soft px-6 py-4" aria-live="polite">
                 <span className="text-xs uppercase tracking-wider text-muted">{t.player.current}</span>
-                <span className="font-mono text-5xl font-bold text-chord">{current?.label ?? "—"}</span>
+                <span className="font-mono text-5xl font-bold text-chord">{chordLabel(current)}</span>
                 {current?.section && <span className="mt-1 text-xs text-muted">{current.section}</span>}
               </div>
               <div className="flex flex-col justify-center gap-2">
@@ -284,7 +346,7 @@ export default function PlayerPage() {
                 <div className="flex gap-2">
                   {upcoming.map((e, i) => (
                     <span key={e.key} className={`rounded-lg border border-border px-4 py-2 font-mono font-semibold text-chord ${i === 0 ? "text-2xl" : "text-lg opacity-70"}`}>
-                      {e.label}
+                      {chordLabel(e)}
                     </span>
                   ))}
                 </div>
@@ -310,8 +372,8 @@ export default function PlayerPage() {
                     activeIndex={active}
                     markIndex={markIndex}
                     onSeek={(e) => {
-                      setSelected(e.chord);
-                      if (e.start !== null) yt.seek(e.start);
+                      setSelected(e.chord === NO_CHORD ? null : e.chord);
+                      if (e.start !== null && canPlay) playback.seek(e.start);
                     }}
                   />
                 </>
@@ -319,18 +381,35 @@ export default function PlayerPage() {
             </div>
           </Card>
 
+          {isSynced(a.view.lines) && (
+            <Card className="p-4">
+              <h2 className="mb-3 text-sm font-semibold">{t.player.sheet}</h2>
+              <SyncedSheet
+                lines={a.view.lines}
+                chords={events}
+                time={canPlay ? playback.time : -1}
+                onSeek={(seconds) => {
+                  if (canPlay) playback.seek(seconds);
+                }}
+                onChordSelect={setSelected}
+              />
+            </Card>
+          )}
+
           <Card className="p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold">{t.player.editTimeline}</h2>
-              {isOwner ? (
+              {isOwner && !editable ? (
+                <p className="text-xs text-muted">{t.player.editAtOriginalKey}</p>
+              ) : isOwner ? (
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="secondary" onClick={mark} disabled={!videoId || events.length === 0} title={t.player.markHint}>
+                  <Button size="sm" variant="secondary" onClick={mark} disabled={!canPlay || events.length === 0} title={t.player.markHint}>
                     <MarkIcon size={14} aria-hidden="true" /> {t.player.mark} (M){markIndex !== null && markIndex < events.length ? ` → ${events[markIndex]?.label}` : ""}
                   </Button>
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => editDraft((list) => [...list, { key: key(), chord: "C", label: "C", start: videoId ? Math.round(yt.currentTime() * 100) / 100 : null, source: "manual", confidence: null, section: null }])}
+                    onClick={() => editDraft((list) => [...list, { key: key(), chord: "C", label: "C", start: canPlay ? Math.max(0, Math.round(playback.currentTime() * 100) / 100) : null, source: "manual", confidence: null, section: null }])}
                   >
                     <Plus size={14} aria-hidden="true" /> {t.player.addChord}
                   </Button>
@@ -370,7 +449,7 @@ export default function PlayerPage() {
                     <tr key={e.key} className={`border-t border-border ${index === active ? "bg-accent-soft" : ""}`}>
                       <td className="py-1.5 pr-2 tabular-nums text-subtle">{index + 1}</td>
                       <td className="py-1.5 pr-2">
-                        {isOwner ? (
+                        {editable ? (
                           <input
                             aria-label={`${t.player.chord} ${index + 1}`}
                             value={draft ? e.chord : e.label}
@@ -382,7 +461,7 @@ export default function PlayerPage() {
                         )}
                       </td>
                       <td className="py-1.5 pr-2">
-                        {isOwner ? (
+                        {editable ? (
                           <input
                             key={`${e.key}-${e.start}`}
                             aria-label={`${t.player.start} ${index + 1}`}
@@ -403,12 +482,12 @@ export default function PlayerPage() {
                         {e.confidence !== null ? e.confidence.toFixed(2) : "—"}
                       </td>
                       <td className="py-1.5 text-right">
-                        {isOwner ? (
+                        {editable ? (
                           <IconButton size="sm" label={t.common.delete} onClick={() => editDraft((list) => list.filter((_, i) => i !== index))}>
                             <Trash2 size={14} />
                           </IconButton>
                         ) : (
-                          e.id && (
+                          !isOwner && e.id && (
                             <IconButton size="sm" label={t.player.reportWrong} onClick={() => (user ? setCorrecting(e) : toast.info(t.common.loginRequired))}>
                               <Flag size={14} />
                             </IconButton>
