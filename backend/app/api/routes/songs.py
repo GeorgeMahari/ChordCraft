@@ -16,7 +16,7 @@ from app.schemas.songs import MediaCreate, MediaOut, SongCreate, SongDetail, Son
 from app.services import arrangements as arrangement_service
 from app.services import songs as song_service
 from app.services.text import normalize
-from app.services.youtube import YouTubeApiError, YouTubeNotConfigured, fetch_video_metadata, parse_video_id
+from app.services.youtube import YouTubeApiError, YouTubeNotConfigured, fetch_oembed, fetch_video_metadata, parse_video_id
 
 router = APIRouter(prefix="/api", tags=["songs"])
 
@@ -91,7 +91,7 @@ def song_arrangements(song_id: int, db: DbSession, user: OptionalUser) -> list[A
 
 @router.post("/songs/{song_id}/media", response_model=MediaOut, status_code=201, dependencies=[Depends(rate_limit("media", 30, 600))])
 def add_media(song_id: int, payload: MediaCreate, db: DbSession, user: CurrentUser) -> MediaReference:
-    """Associate a YouTube video with a song. Metadata is fetched only if an API key is configured."""
+    """Associate a YouTube video with a song. Title and channel are stored when YouTube provides them."""
     song = song_service.get_song(db, song_id)
     video_id = parse_video_id(payload.url)
     if video_id is None:
@@ -104,7 +104,14 @@ def add_media(song_id: int, payload: MediaCreate, db: DbSession, user: CurrentUs
         if not metadata.embeddable:
             raise AppError(422, "video_not_embeddable", "Proprietarul videoclipului nu permite redarea încorporată.")
         media.title, media.channel = metadata.title[:300], metadata.channel[:200]
-    except (YouTubeNotConfigured, YouTubeApiError):
+    except YouTubeNotConfigured:
+        try:
+            basic = fetch_oembed(video_id)
+        except YouTubeApiError:
+            basic = None
+        if basic is not None:
+            media.title, media.channel = basic.title[:300], basic.channel[:200]
+    except YouTubeApiError:
         pass  # metadata is optional; the embed still works
     db.add(media)
     try:

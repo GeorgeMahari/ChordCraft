@@ -41,6 +41,19 @@ class ApiClient(TestClient):
         return super().request(method, url, **kwargs)
 
 
+@pytest.fixture(autouse=True)
+def no_youtube_network(monkeypatch):  # type: ignore[no-untyped-def]
+    """Tests never contact YouTube."""
+    from app.api.routes import songs, system
+    from app.services.youtube import YouTubeApiError
+
+    def offline(_video_id: str) -> None:
+        raise YouTubeApiError("offline")
+
+    monkeypatch.setattr(songs, "fetch_oembed", offline)
+    monkeypatch.setattr(system, "fetch_oembed", offline)
+
+
 @pytest.fixture()
 def db_engine(tmp_path: Path):  # type: ignore[no-untyped-def]
     engine = build_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")

@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from app.audio.registry import ANALYZERS
 from app.core.config import get_settings, load_branding
 from app.core.errors import AppError
-from app.services.youtube import YouTubeApiError, YouTubeNotConfigured, fetch_video_metadata, parse_video_id, search_videos
+from app.services.youtube import YouTubeApiError, YouTubeNotConfigured, fetch_oembed, fetch_video_metadata, parse_video_id, search_videos
 
 router = APIRouter(prefix="/api", tags=["system"])
 APP_VERSION = "0.1.0"
@@ -39,13 +39,19 @@ def parse_url(url: str = Query(..., max_length=500)) -> ParsedUrl:
 
 @router.get("/youtube/videos/{video_id}", response_model=VideoOut)
 def video(video_id: str) -> VideoOut:
-    """Video metadata via the official Data API; without an API key returns the ID only."""
+    """Video metadata via the official Data API, or oEmbed (title, channel, thumbnail) without a key."""
     if parse_video_id(video_id) != video_id:
         raise AppError(422, "invalid_video_id", "ID video YouTube invalid.")
     try:
         meta = fetch_video_metadata(video_id)
     except YouTubeNotConfigured:
-        return VideoOut(video_id=video_id, metadata_available=False)
+        try:
+            basic = fetch_oembed(video_id)
+        except YouTubeApiError:
+            basic = None  # the video can still be played
+        if basic is None:
+            return VideoOut(video_id=video_id, metadata_available=False)
+        return VideoOut(**basic.__dict__, metadata_available=True)
     except YouTubeApiError as exc:
         raise AppError(502, "youtube_error", str(exc)) from exc
     if meta is None:

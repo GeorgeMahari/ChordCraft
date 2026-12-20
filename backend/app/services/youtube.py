@@ -1,6 +1,6 @@
-"""YouTube integration: URL parsing and optional Data API v3 metadata lookup.
+"""YouTube integration: URL parsing and metadata lookup.
 
-Only the official embedded player and Data API metadata are used. This module never
+Only the official embedded player, oEmbed and Data API metadata are used. This module never
 downloads, extracts or processes YouTube audio/video — a video URL is not an audio
 source for chord analysis.
 """
@@ -105,6 +105,26 @@ def fetch_video_metadata(video_id: str, client: httpx.Client | None = None) -> V
         duration_iso=item.get("contentDetails", {}).get("duration"),
         embeddable=bool(item.get("status", {}).get("embeddable", True)),
     )
+
+
+def fetch_oembed(video_id: str, client: httpx.Client | None = None) -> VideoMetadata | None:
+    """Title, channel and thumbnail from YouTube's public oEmbed endpoint (no API key needed).
+
+    Returns None when YouTube gives no details: missing, private or non-embeddable video.
+    """
+    params: dict[str, object] = {"url": f"https://www.youtube.com/watch?v={video_id}", "format": "json"}
+    try:
+        if client is not None:
+            response = client.get("https://www.youtube.com/oembed", params=params)
+        else:
+            with httpx.Client(timeout=8.0) as http:
+                response = http.get("https://www.youtube.com/oembed", params=params)
+    except httpx.HTTPError as exc:
+        raise YouTubeApiError("Serviciul YouTube nu poate fi contactat.") from exc
+    if response.status_code != 200:
+        return None
+    data = response.json()
+    return VideoMetadata(video_id, data.get("title", ""), data.get("author_name", ""), data.get("thumbnail_url"), None, True)
 
 
 def search_videos(query: str, max_results: int = 8, client: httpx.Client | None = None) -> list[VideoMetadata]:
