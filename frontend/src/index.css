@@ -1,0 +1,96 @@
+@import "tailwindcss";
+
+/* Design tokens. Dark is the default theme; [data-theme="light"] overrides. */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e0b16;
+  --surface: #161221;
+  --surface-2: #1e1930;
+  --surface-3: #282141;
+  --border: #2d2642;
+  --text: #ece9f6;
+  --muted: #a39cb8;
+  --subtle: #6f6887;
+  --accent: #8b5cf6;
+  --accent-strong: #a78bfa;
+  --accent-soft: rgba(139, 92, 246, 0.14);
+  --on-accent: #ffffff;
+  --chord: #c4b5fd;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --focus: #c4b5fd;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f5fa;
+  --surface: #ffffff;
+  --surface-2: #f0edf8;
+  --surface-3: #e6e0f3;
+  --border: #ddd6ec;
+  --text: #1a1525;
+  --muted: #5d5571;
+  --subtle: #8a829e;
+  --accent: #6d28d9;
+  --accent-strong: #5b21b6;
+  --accent-soft: rgba(109, 40, 217, 0.1);
+  --on-accent: #ffffff;
+  --chord: #6d28d9;
+  --success: #047857;
+  --warning: #b45309;
+  --danger: #b91c1c;
+  --focus: #6d28d9;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-soft: var(--accent-soft);
+  --color-on-accent: var(--on-accent);
+  --color-chord: var(--chord);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --font-sans: "Inter", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.sheet {
+  font-family: var(--font-mono);
+  white-space: pre;
+  tab-size: 4;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.animate-fade-in { animation: fade-in 180ms ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

@@ -1,0 +1,6 @@
+# Audio analysis (classical chroma baseline). Optional: without these the rest of the app works
+# and the analysis page reports that analysis is unavailable.
+numpy==1.26.4
+scipy==1.14.1
+librosa==0.10.2.post1
+soundfile==0.12.1
