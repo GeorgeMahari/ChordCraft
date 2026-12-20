@@ -89,6 +89,35 @@ def promote(username: str) -> None:
     print(f"{username} este acum moderator.")
 
 
+def download_models(high_accuracy: bool) -> None:
+    """Fetch every pretrained model now, so the first analysis does not have to wait for it."""
+    from app.audio.chords_btc import BtcChordRecognizer
+    from app.audio.lyrics import WhisperTranscriber
+    from app.audio.models import configure_model_cache, fetch_pinned
+
+    ok, reason = BtcChordRecognizer().available()
+    if not ok:
+        raise SystemExit(reason)
+    root = configure_model_cache()
+    from beat_this.inference import load_checkpoint
+    from demucs.pretrained import get_model
+    from faster_whisper import download_model
+
+    from app.audio.separation import DemucsSeparator
+    from app.audio.vendor.btc import CHECKPOINT_SHA256, CHECKPOINT_URL
+
+    print("Acorduri (BTC)...")
+    fetch_pinned(CHECKPOINT_URL, CHECKPOINT_SHA256, "btc_large_voca.pt")
+    print("Ritm (beat_this)...")
+    load_checkpoint("final0")
+    print("Separare voce (Demucs)...")
+    get_model(DemucsSeparator.name)
+    for name in WhisperTranscriber.MODELS if high_accuracy else WhisperTranscriber.MODELS[:1]:
+        print(f"Versuri (Whisper {name})...")
+        download_model(name)
+    print(f"Modelele sunt în {root}")
+
+
 def main(argv: list[str] | None = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -102,6 +131,8 @@ def main(argv: list[str] | None = None) -> None:
     reset.add_argument("--confirm")
     prom = sub.add_parser("promote")
     prom.add_argument("username")
+    models = sub.add_parser("download-models")
+    models.add_argument("--high-accuracy", action="store_true", help="also fetch the larger Whisper model (about 1.6 GB)")
     args = parser.parse_args(argv)
     if args.cmd == "init-db":
         init_db()
@@ -113,6 +144,8 @@ def main(argv: list[str] | None = None) -> None:
         reset_db(args.confirm)
     elif args.cmd == "promote":
         promote(args.username)
+    elif args.cmd == "download-models":
+        download_models(args.high_accuracy)
 
 
 if __name__ == "__main__":

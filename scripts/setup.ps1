@@ -4,9 +4,11 @@
 .PARAMETER Seed
   Also insert the demo songs (public-domain / traditional content, labeled "Demo").
 .PARAMETER SkipAudio
-  Skip the optional audio-analysis dependencies (librosa, numpy, scipy, soundfile).
+  Skip all audio-analysis dependencies.
+.PARAMETER SkipModels
+  Install only the classical chord estimator, without the pretrained models (saves about 2.5 GB).
 #>
-param([switch]$Seed, [switch]$SkipAudio)
+param([switch]$Seed, [switch]$SkipAudio, [switch]$SkipModels)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $root "backend"
@@ -33,6 +35,17 @@ if ($LASTEXITCODE -ne 0) { throw "Instalarea dependentelor backend a esuat." }
 if (-not $SkipAudio) {
   & $venvPython -m pip install -r (Join-Path $backend "requirements-audio.txt") --quiet
   if ($LASTEXITCODE -ne 0) { Write-Warning "Dependentele pentru analiza audio nu s-au instalat; restul aplicatiei functioneaza." }
+  if (-not $SkipModels) {
+    Step "Modele pentru acorduri, ritm, voce si versuri (descarcare mare)"
+    if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Write-Warning "Lipseste FFmpeg, necesar analizei cu modele. Instaleaza: winget install Gyan.FFmpeg" }
+    & $venvPython -m pip install -r (Join-Path $backend "requirements-ml.txt") --quiet
+    if ($LASTEXITCODE -eq 0) {
+      Push-Location $backend
+      & $venvPython -m app.cli download-models
+      Pop-Location
+    }
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Modelele nu s-au instalat complet; ramane disponibil estimatorul clasic." }
+  }
 }
 & $venvPython -m pip install "pytest==8.3.4" --quiet
 
