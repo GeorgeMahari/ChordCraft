@@ -65,7 +65,7 @@ class TestBaselineInference:
     def test_detects_synthetic_progression(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         path = tmp_path / "prog.wav"
         path.write_bytes(synth_progression())
-        result = analyze_audio(str(path))
+        result = analyze_audio(str(path), method="chroma_template_hmm")
         assert result.method.kind == "baseline"
         labels = [e.chord for e in result.events if e.chord != "N"]
         collapsed = [c for i, c in enumerate(labels) if i == 0 or labels[i - 1] != c]
@@ -97,9 +97,9 @@ class TestAudioApi:
         register(client)
         files = {"file": ("x.wav", synth_progression(0.5), "audio/wav")}
         assert client.post("/api/audio/analyze", files=files, data={"rights_confirmed": "false"}).status_code == 400
-        bad = client.post("/api/audio/analyze", files={"file": ("x.wav", b"not audio at all", "audio/wav")}, data={"rights_confirmed": "true"})
+        bad = client.post("/api/audio/analyze", files={"file": ("x.wav", b"not audio at all", "audio/wav")}, data={"rights_confirmed": "true", "method": "chroma_template_hmm"})
         assert bad.status_code == 415
-        traversal = client.post("/api/audio/analyze", files={"file": ("../../evil.exe", b"MZ", "audio/wav")}, data={"rights_confirmed": "true"})
+        traversal = client.post("/api/audio/analyze", files={"file": ("../../evil.exe", b"MZ", "audio/wav")}, data={"rights_confirmed": "true", "method": "chroma_template_hmm"})
         assert traversal.status_code == 415
 
     def test_full_analysis_job_and_save_as_draft(self, make_client) -> None:  # type: ignore[no-untyped-def]
@@ -108,7 +108,7 @@ class TestAudioApi:
         client, other = make_client(), make_client()
         register(client, "ana")
         register(other, "ion")
-        response = client.post("/api/audio/analyze", files={"file": ("melodie.wav", synth_progression(), "audio/wav")}, data={"rights_confirmed": "true"})
+        response = client.post("/api/audio/analyze", files={"file": ("melodie.wav", synth_progression(), "audio/wav")}, data={"rights_confirmed": "true", "method": "chroma_template_hmm"})
         assert response.status_code == 202, response.text
         job = self._wait(client, response.json()["id"])
         assert job["status"] == "done", job
