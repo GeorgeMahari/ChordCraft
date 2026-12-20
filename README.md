@@ -1,6 +1,6 @@
 # ChordCraft
 
-A local-first, community-driven platform for guitar tablatures and chord sheets: a searchable catalog, multiple arrangements per song, correct transposition, a chord dictionary with verified fingerings, a YouTube-synchronized chord player, and audio chord estimation for recordings you have the right to process.
+A local-first, community-driven platform for guitar tablatures and chord sheets: a searchable catalog, multiple arrangements per song, correct transposition, a chord dictionary with verified fingerings, a YouTube-synchronized chord player, and analysis of chords, lyrics, beats and key for recordings you have the right to process.
 
 The UI is in Romanian, and the code is structured so other languages can be added. The project name lives in one place, [`branding.json`](branding.json), which both the backend and the frontend read.
 
@@ -8,7 +8,7 @@ The UI is in Romanian, and the code is structured so other languages can be adde
 
 ## Quick start (Windows, PowerShell)
 
-Prerequisites: **Python 3.11+**, **Node.js 20+**, and (optionally) **Git**. ffmpeg is **not** needed.
+Prerequisites: **Python 3.11+**, **Node.js 20+**, and (optionally) **Git**. The pretrained audio models also need **FFmpeg** on `PATH` (`winget install Gyan.FFmpeg`) and about 3 GB of disk space.
 
 ```powershell
 cd "C:\Proiecte Personale\ChordCraft"
@@ -29,7 +29,7 @@ If your execution policy already allows local scripts, you can run `.\scripts\de
 
 | Script | Purpose |
 |---|---|
-| `scripts\setup.ps1 [-Seed] [-SkipAudio]` | Create the venv, install dependencies, create `.env`, run migrations, optionally load demo data |
+| `scripts\setup.ps1 [-Seed] [-SkipAudio] [-SkipModels]` | Create the venv, install dependencies, download the audio models, create `.env`, run migrations, optionally load demo data. `-SkipModels` keeps only the classical chord estimator |
 | `scripts\dev.ps1 [-Open]` | Start backend and frontend in the background, check health, and print log tails if something fails |
 | `scripts\stop.ps1` | Stop the processes started by `dev.ps1` or `serve.ps1` (including child processes) |
 | `scripts\serve.ps1 [-Port 8000] [-SkipBuild]` | Single-process mode: build the frontend and serve it from FastAPI (closest to a packaged/desktop build) |
@@ -60,7 +60,7 @@ npm run typecheck
 npm run build        # dist/
 ```
 
-Other CLI commands: `python -m app.cli backup`, `python -m app.cli promote <username>` (grants the moderator role), and `python -m app.cli reset-db --confirm RESET`.
+Other CLI commands: `python -m app.cli download-models`, `python -m app.cli backup`, `python -m app.cli promote <username>` (grants the moderator role), and `python -m app.cli reset-db --confirm RESET`.
 
 ---
 
@@ -71,7 +71,7 @@ chordcraft/
 ├── branding.json              # app name/tagline (single source)
 ├── .env.example               # configuration template (copy to .env)
 ├── scripts/                   # PowerShell: setup, dev, stop, serve, test, backup, reset-db
-├── data/                      # (git-ignored) SQLite DB, backups/, tmp/ (disposable audio)
+├── data/                      # (git-ignored) SQLite DB, backups/, models/, tmp/ (disposable audio)
 ├── backend/
 │   ├── alembic/               # migrations
 │   ├── app/
@@ -81,7 +81,7 @@ chordcraft/
 │   │   ├── core/              # config, security (sessions, CSRF), errors, rate limiting
 │   │   ├── db/                # models, engine/session
 │   │   ├── music/             # theory.py (parse/transpose), sheet.py, dictionary.py
-│   │   ├── audio/             # types (stable interface), validation, baseline, registry, jobs
+│   │   ├── audio/             # analysis pipeline, see docs/AUDIO_ENGINE.md
 │   │   ├── services/          # domain logic: songs, arrangements, youtube, text
 │   │   ├── schemas/           # Pydantic request/response models
 │   │   └── api/routes/        # auth, songs, arrangements, chords, community, audio, system
@@ -90,12 +90,12 @@ chordcraft/
     └── src/
         ├── config/  i18n/  stores/  lib/      # branding, ro messages, zustand, API client & hooks
         ├── components/ui/                     # design system: Button, Field, Card, Dialog, Toast, States
-        ├── components/{layout,music,arrangement,editor,player,song}/
+        ├── components/{layout,music,arrangement,analysis,editor,player,song}/
         ├── pages/                             # Home, Catalog, Song, Player, Editor, Dictionary, Analysis, Profile, User, Settings, Auth
         └── test/                              # Vitest + Testing Library
 ```
 
-**Stack:** React 18 + TypeScript (strict) + Vite 6 + React Router 7 + Tailwind CSS 4 + TanStack Query + Zustand + Lucide · FastAPI + Pydantic 2 + SQLAlchemy 2 + Alembic + SQLite · librosa 0.10 / NumPy for audio · pytest, Vitest, Testing Library.
+**Stack:** React 18 + TypeScript (strict) + Vite 6 + React Router 7 + Tailwind CSS 4 + TanStack Query + Zustand + Lucide · FastAPI + Pydantic 2 + SQLAlchemy 2 + Alembic + SQLite · PyTorch, lv-chordia, BTC, Demucs, beat_this and faster-whisper for audio · pytest, Vitest, Testing Library.
 
 ---
 
@@ -111,14 +111,15 @@ All settings come from environment variables or `.env` in the project root (see 
 | `CHORDCRAFT_CORS_ORIGINS` | localhost:5173 | Only needed if the UI is served from another origin |
 | `CHORDCRAFT_COOKIE_SECURE` | `false` | Must be `true` behind HTTPS |
 | `CHORDCRAFT_SESSION_HOURS` | `336` | Session lifetime |
-| `CHORDCRAFT_MAX_UPLOAD_MB` | `25` | Audio upload limit |
+| `CHORDCRAFT_MAX_UPLOAD_MB` | `80` | Audio upload limit |
+| `CHORDCRAFT_MODELS_DIR` | `models` in data dir | Pretrained models |
 | `CHORDCRAFT_MAX_ANALYSIS_SECONDS` | `600` | Only the first N seconds are analyzed |
-| `CHORDCRAFT_ANALYSIS_WORKERS` | `1` | Background analysis threads |
+| `CHORDCRAFT_ANALYSIS_WORKERS` | `1` | Analyses running at the same time (about 1.5 GB RAM each) |
 | `YOUTUBE_API_KEY` | *(empty)* | Optional, server-side only (see below) |
 
 ### YouTube Data API key (optional)
 
-Without a key, **embedding and playback work fully**. Only video titles/channels and the `/api/youtube/search` endpoint are unavailable, and the UI says so. To enable them:
+Without a key, embedding, playback and video titles work (titles come from YouTube's public oEmbed endpoint). Only the `/api/youtube/search` endpoint needs a key. To enable it:
 
 1. In Google Cloud Console, create a project and enable **YouTube Data API v3**.
 2. Create an API key and restrict it to that API.
@@ -141,26 +142,18 @@ The key is used only by the backend and never reaches the browser bundle.
 | Auth: register/login/logout, Argon2 hashing, HttpOnly session cookie, server-side sessions, CSRF double-submit, rate limits | ✅ |
 | Ownership & contributions: owner-only edits with optimistic locking (no silent overwrites), full revision snapshots + restore, proposals (accept/reject; outdated proposals refused), per-chord corrections, ratings, reports, duplicate-submission protection, moderator validation API | ✅ (moderation has an API but no dedicated UI yet) |
 | Profile: saved songs/arrangements, my arrangements, contribution history, JSON export; public profiles | ✅ |
-| YouTube: URL parsing/validation (watch, youtu.be, embed, shorts, live, mobile), linking videos to songs, official IFrame player, metadata via Data API when configured | ✅ (live playback not verifiable in this environment; see limitations) |
-| Player: current/next chords, timeline, pause stops advancing, seeks resync, clear "not synchronized" state, tap-to-sync ("Mark"/`M`), timeline editing with one revision per save, corrections for non-owners, chord diagrams, structure, tempo + metronome | ✅ |
-| Audio analysis: authorized upload, content sniffing, size limit, random internal filenames, private temp storage, deletion after analysis, background jobs with progress, review/correction UI, saved as **draft** with method/version provenance | ✅ Classical baseline (see next section) |
+| YouTube: URL parsing/validation (watch, youtu.be, embed, shorts, live, mobile), linking videos to songs, official IFrame player, title and channel | ✅ |
+| Player: current/next chords, timeline, pause stops advancing, seeks resync, clear "not synchronized" state, tap-to-sync ("Mark"/`M`), timeline editing with one revision per save, corrections for non-owners, chord diagrams, structure, tempo + metronome; synced chords above lyrics with auto-scroll; playback from YouTube or a local file | ✅ |
+| Audio analysis: authorized upload, content sniffing, size limit, random internal filenames, private temp storage, deletion after analysis, cancellable background jobs with real progress, reuse of identical analyses, chord/lyric/timing editor, saved as **draft** with method/version provenance | ✅ Estimates; see measured accuracy below |
 | Settings: theme (dark/light), language readiness, notation, default tuning/capo, preferred analysis method, storage info | ✅ |
 
-### About chord recognition
+### Audio analysis
 
-**Candidates evaluated in this environment** (Windows, Python 3.11, CPU):
+Upload a recording you have the right to process (MP3, WAV, FLAC, M4A, OGG and other formats FFmpeg reads). ChordCraft returns timed chords, lyrics transcribed from the recording, beats, tempo and key. You can correct chords, lyrics and timings while listening, transpose, and save the result as a private draft.
 
-- **madmom** (CNN+CRF chord recognizer, BSD): no Python 3.11 wheels; the source build failed with *"Microsoft Visual C++ 14.0 or greater is required"*. The last release is from 2018.
-- **chord-extractor** (Chordino/NNLS-Chroma via Vamp, GPL): also needs a native build, and failed the same way.
-- **autochord / crema**: depend on old TensorFlow/Keras versions and are unmaintained, so they were not pursued.
+Architecture, measured accuracy, limitations and licences: [`docs/AUDIO_ENGINE.md`](docs/AUDIO_ENGINE.md).
 
-**What ships:** `chroma_template_hmm`, a **classical signal-processing baseline, not a trained model**. The pipeline is HPSS → CQT chromagram → cosine match against 24 major/minor triad templates plus a no-chord state → HMM/Viterbi smoothing → beat-snapped segments. It also gives a Krumhansl–Schmuckler key estimate and a librosa beat-tracker tempo. Its "confidence" is the mean cosine similarity to the chosen template, documented as **not a probability**. The UI labels every result as an approximate classical estimate, and results can only be saved as private **drafts**. Analysis provenance is decided server-side by comparing submitted events with the stored job result, so a client cannot fake "analysis" labels. Events the user edits are marked `corrected`.
-
-**Tested:** real inference runs in the test suite and in an end-to-end check on synthesized audio, recovering C → Am → F → G with boundaries within about 0.6 s. Accuracy on real mixed recordings is **not benchmarked** and will be noticeably lower. It handles only major/minor triads, with no 7ths, sus or slash chords.
-
-**Adding a real model later:** implement the `Analyzer` protocol in `backend/app/audio/types.py` and register it in `audio/registry.py`. Mark its `kind="model"`, and the UI and provenance handling pick it up automatically. GPU support is not required anywhere.
-
-**YouTube and audio:** ChordCraft never downloads or extracts audio from YouTube. The official API doesn't provide audio, and doing so would violate YouTube's terms. Analysis only works on files the user uploads after confirming they have the right to process them.
+**YouTube and audio:** ChordCraft never downloads or extracts audio from YouTube, whose official API does not provide it. A linked video plays in sync with the chords, and the analysis uses the file you upload.
 
 ---
 
@@ -191,29 +184,27 @@ Before deploying publicly:
 
 `scripts\test.ps1` runs everything. Results at the time of writing:
 
-- **Backend:** 336 passed. Covers music theory (positive/negative/octave shifts, flats/sharps, minor/7th/sus/slash, invalid and unsupported chords), sheet parsing and whitespace preservation, validity of every dictionary voicing, auth/CSRF/rate limits, authorization, search and pagination, validation, revisions/proposals/corrections/conflicts, uploads, real baseline inference, YouTube parsing and missing-key fallback, and Alembic migrations matching the models.
-- **Frontend:** 22 passed, plus strict `tsc`. Covers navigation, protected-route redirect, catalog search, empty/error states, transpose control, auth-dependent actions, editor validation, server errors and whitespace preservation, the API client/CSRF, and sync logic.
+- **Backend:** 377 passed, plus 2 with the real models (`pytest -m models`). Covers music theory (positive/negative/octave shifts, flats/sharps, minor/7th/sus/slash, invalid and unsupported chords), sheet parsing and whitespace preservation, validity of every dictionary voicing, auth/CSRF/rate limits, authorization, search and pagination, validation, revisions/proposals/corrections/conflicts, uploads, the analysis pipeline, synchronization, cancel and reuse, real baseline inference, YouTube parsing and missing-key fallback, and Alembic migrations matching the models.
+- **Frontend:** 33 passed, plus strict `tsc`. Covers navigation, protected-route redirect, catalog search, empty/error states, transpose control, auth-dependent actions, editor validation, server errors and whitespace preservation, the API client/CSRF, sync logic, and the analysis page from upload to saved draft.
 
 ## Troubleshooting
 
 - **"Portul 8000/5173 este deja folosit"**: run `scripts\stop.ps1`, or close the other program using the port.
 - **Scripts blocked by execution policy**: use `powershell -ExecutionPolicy Bypass -File .\scripts\dev.ps1`.
-- **Analysis says unavailable**: run `backend\.venv\Scripts\python -m pip install -r backend\requirements-audio.txt`.
-- **MP3 not decoded**: `soundfile` bundles libsndfile ≥ 1.1 with MP3 support. If it still fails, convert to WAV or FLAC. M4A/AAC needs ffmpeg and is not accepted.
+- **Only the classical method is available**: run `backend\.venv\Scripts\python -m pip install -r backend\requirements-ml.txt` and make sure `ffmpeg -version` works in a new terminal.
 - **YouTube player doesn't load**: it needs internet access to `youtube.com`. Some videos disallow embedding; the player shows a message.
 - **"Token CSRF lipsă"**: reload the page (the CSRF cookie is issued on the first request).
 
 ## Known limitations
 
-- YouTube playback sync was implemented against the official IFrame API and unit-tested (active-chord logic). In this headless environment the embed didn't finish loading, so live playback should be checked in a normal browser.
-- Chord recognition is a classical baseline, triads only. No pretrained model could be installed without MSVC Build Tools.
+- Chords, lyrics and tempo are estimates and need review; fast chord changes are the weakest case. Details in [`docs/AUDIO_ENGINE.md`](docs/AUDIO_ENGINE.md#known-limitations).
 - The editor is text-based. The design leaves room for a visual fretboard editor, but none exists yet.
 - There is no email verification, password reset, moderation UI, or i18n catalog other than Romanian.
 - The rate limiter and job runner are single-process (fine for local use).
 
 ## Suggested next steps
 
-1. Integrate a pretrained recognizer (e.g. madmom after installing MSVC Build Tools, or an ONNX chord model) behind the `Analyzer` interface, and benchmark it against labeled data.
+1. Measure accuracy on more genres and on Romanian songs.
 2. Add a moderation dashboard (reports, validation status, proposals queue).
 3. Add a visual fretboard/tab editor and inline diff view for proposals and revisions.
 4. Add an English message catalog and a locale switch.
