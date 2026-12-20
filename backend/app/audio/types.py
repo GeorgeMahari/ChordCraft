@@ -30,6 +30,8 @@ class EstimatedChord:
     confidence: float | None
     # True when sound is present but the recognizer could not name a chord reliably.
     uncertain: bool = False
+    # The likeliest chord of an uncertain segment: offered for review, never shown as a result.
+    guess: str | None = None
     # Bar and beat (1-based) where the chord starts, when downbeats are known.
     bar: int | None = None
     beat: int | None = None

@@ -139,6 +139,16 @@ def test_model_labels_are_valid_chordcraft_chords() -> None:
     assert all(is_chord(class_label(i)) for i in range(168)) and class_label(168) == class_label(169) == "N"
 
 
+def test_uncertain_chords_are_withheld_but_offered_as_a_guess() -> None:
+    from app.audio.chords_btc import decode
+
+    probabilities = np.full((60, 170), 0.6 / 169)
+    probabilities[:, 1] = 0.4  # C is the likeliest, far from sure
+    sure, unsure = decode(probabilities, 5.0, min_confidence=0.3), decode(probabilities, 5.0, min_confidence=0.5)
+    assert [(e.chord, e.uncertain, e.guess) for e in sure] == [("C", False, None)]
+    assert [(e.chord, e.uncertain, e.guess, e.confidence) for e in unsure] == [("N", True, "C", None)]
+
+
 class TestLyricLines:
     def test_split_on_pause_and_sentence(self) -> None:
         words = [LyricWord("Hello", 0, 0.5), LyricWord("there.", 0.5, 1), LyricWord("Next", 1.1, 1.5), LyricWord("one", 1.5, 2), LyricWord("Later", 5, 5.5)]

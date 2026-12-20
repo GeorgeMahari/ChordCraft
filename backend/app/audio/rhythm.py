@@ -7,6 +7,7 @@ is the fallback. On GuitarSet the former is much more accurate, see docs/AUDIO_E
 from __future__ import annotations
 
 import bisect
+from dataclasses import replace
 import importlib.util
 import statistics
 from collections import Counter
@@ -104,5 +105,5 @@ def align_chords(events: list[EstimatedChord], rhythm: Rhythm) -> list[Estimated
         beat = rhythm.beats[nearest(start)]
         # Where no beat was heard (free intro, pause) the chord has no position in a bar.
         bar, position = (beat.bar, beat.position) if abs(beat.time - start) <= MAX_BEAT_DISTANCE else (None, None)
-        result.append(EstimatedChord(event.chord, round(start, 3), round(end, 3), event.confidence, event.uncertain, bar, position))
+        result.append(replace(event, start=round(start, 3), end=round(end, 3), bar=bar, beat=position))
     return result

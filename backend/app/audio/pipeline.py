@@ -85,6 +85,12 @@ def agreement(a: list[EstimatedChord], b: list[EstimatedChord], duration: float)
     return round(max(0.0, min(1.0, shared / max(duration, 1e-9))), 3)
 
 
+def _respell(events: list[EstimatedChord], key: keys.Key | None) -> None:
+    for event in events:
+        event.chord = keys.spell(event.chord, key)
+        event.guess = keys.spell(event.guess, key) if event.guess else None
+
+
 def run(
     recognizer: ChordRecognizer,
     source: Path,
@@ -153,15 +159,13 @@ def run(
     if not events:
         raise AudioDecodeError("Nu s-a putut extrage niciun acord din înregistrare.")
     key, key_confidence = keys.estimate_key(events)
-    for event in events:
-        event.chord = keys.spell(event.chord, key)
+    _respell(events, key)
     comparison = None
     if stems and options.compare:
         other = "mix" if main_source == "instrumental" else "instrumental"
         alternative: list[EstimatedChord] | None = optional("comparing", "Comparația dintre surse nu a reușit.", lambda: recognize(other))  # type: ignore[assignment]
         if alternative is not None:
-            for event in alternative:
-                event.chord = keys.spell(event.chord, key)
+            _respell(alternative, key)
             comparison = ChordComparison(other, alternative, agreement(events, alternative, duration))
 
     lyrics: Lyrics | None = None

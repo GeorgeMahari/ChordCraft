@@ -97,11 +97,12 @@ def decode(probabilities: Any, duration: float, self_transition: float = SELF_TR
         confidence = float(probabilities[begin:end, state].mean())
         uncertain = state == UNKNOWN or (state < UNKNOWN and confidence < min_confidence)
         label = "N" if uncertain else class_label(state)
+        guess = class_label(state) if uncertain and state < UNKNOWN else None
         previous = events[-1] if events else None
-        if previous and previous.chord == label and previous.uncertain == uncertain:
+        if previous and previous.chord == label and previous.uncertain == uncertain and previous.guess == guess:
             previous.end = round(stop, 3)
             continue
-        events.append(EstimatedChord(label, round(start, 3), round(stop, 3), None if label == "N" else round(confidence, 3), uncertain))
+        events.append(EstimatedChord(label, round(start, 3), round(stop, 3), None if label == "N" else round(confidence, 3), uncertain, guess))
     if events:
         events[-1].end = round(duration, 3)
     return events
