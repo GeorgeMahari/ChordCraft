@@ -104,6 +104,8 @@ export interface SheetLine {
   text: string;
   segments: Segment[];
   section: string | null;
+  /** Playback position of the line in seconds, from its time tag. */
+  time?: number | null;
 }
 
 export interface SheetSection {
@@ -283,13 +285,35 @@ export interface AnalysisMethodInfo {
   available: boolean;
   unavailable_reason: string | null;
   default: boolean;
+  /** Supports separation, lyrics and the other pipeline options. */
+  pipeline: boolean;
 }
+
+export interface AnalysisCapabilities {
+  separation: { available: boolean; reason: string | null };
+  lyrics: { available: boolean; reason: string | null };
+  lyrics_models: string[];
+  languages: string[];
+  extensions: string[];
+}
+
+export type ChordSource = "mix" | "instrumental";
 
 export interface EstimatedChord {
   chord: string;
   start: number;
   end: number;
   confidence: number | null;
+  uncertain?: boolean;
+  bar?: number | null;
+  beat?: number | null;
+}
+
+export interface LyricLine {
+  text: string;
+  start: number;
+  end: number;
+  words: { text: string; start: number; end: number; probability?: number | null }[];
 }
 
 export interface AnalysisResult {
@@ -301,6 +325,17 @@ export interface AnalysisResult {
   tempo_bpm: number | null;
   warnings: string[];
   metadata: Record<string, unknown>;
+  // Absent in results saved before the full pipeline existed.
+  rhythm?: {
+    tempo_bpm: number | null;
+    beats_per_bar: number | null;
+    beats: { time: number; bar: number | null; position: number | null }[];
+    tempo_changes: { start: number; bpm: number }[];
+    tracker: string;
+  } | null;
+  lyrics?: { language: string | null; language_probability: number | null; lines: LyricLine[]; transcriber: string } | null;
+  chord_source?: ChordSource;
+  comparison?: { source: ChordSource; events: EstimatedChord[]; agreement: number } | null;
 }
 
 export interface AnalysisJob {
@@ -314,7 +349,11 @@ export interface AnalysisJob {
   created_at: string;
   finished_at: string | null;
   result: AnalysisResult | null;
+  /** True when an earlier identical analysis was returned instead of starting a new one. */
+  reused?: boolean;
 }
+
+export type AnalysisJobSummary = Pick<AnalysisJob, "id" | "status" | "stage" | "display_filename" | "created_at">;
 
 export interface VideoInfo {
   video_id: string;
