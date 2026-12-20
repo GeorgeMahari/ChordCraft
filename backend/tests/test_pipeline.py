@@ -118,6 +118,8 @@ class TestRhythm:
         aligned = rhythm.align_chords([chord("C", 0, 2.07), chord("F", 2.07, 3.25), chord("G", 3.25, 5)], beats)
         assert [(e.start, e.end) for e in aligned] == [(0, 2.0), (2.0, 3.25), (3.25, 5)]
         assert (aligned[1].bar, aligned[1].beat) == (2, 1)
+        far = rhythm.align_chords([chord("C", 0, 5), chord("F", 8, 9)], beats)
+        assert (far[1].bar, far[1].beat) == (None, None)
 
 
 class TestKeys:

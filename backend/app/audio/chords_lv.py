@@ -19,7 +19,7 @@ from app.audio.types import AnalysisMethod, AnalyzerUnavailable, AudioDecodeErro
 SAMPLE_RATE = 22050
 HOP_LENGTH = 512
 FRAME_SECONDS = HOP_LENGTH / SAMPLE_RATE
-MIN_CONFIDENCE = 0.35
+MIN_CONFIDENCE = 0.3
 
 # The weight files use the legacy pickle format, so only these exact files are ever deserialised.
 WEIGHTS = {

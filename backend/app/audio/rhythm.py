@@ -14,6 +14,7 @@ from collections import Counter
 from app.audio.types import Beat, EstimatedChord, Rhythm, TempoChange
 
 # Move a chord boundary onto a beat only when it is already this close (seconds).
+MAX_BEAT_DISTANCE = 1.0
 SNAP_SECONDS = 0.12
 TEMPO_WINDOW_BEATS = 8
 TEMPO_CHANGE_RATIO = 0.08
@@ -101,5 +102,7 @@ def align_chords(events: list[EstimatedChord], rhythm: Rhythm) -> list[Estimated
         if end - start <= 0.05:
             continue
         beat = rhythm.beats[nearest(start)]
-        result.append(EstimatedChord(event.chord, round(start, 3), round(end, 3), event.confidence, event.uncertain, beat.bar, beat.position))
+        # Where no beat was heard (free intro, pause) the chord has no position in a bar.
+        bar, position = (beat.bar, beat.position) if abs(beat.time - start) <= MAX_BEAT_DISTANCE else (None, None)
+        result.append(EstimatedChord(event.chord, round(start, 3), round(end, 3), event.confidence, event.uncertain, bar, position))
     return result
