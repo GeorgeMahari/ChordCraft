@@ -305,6 +305,8 @@ export interface EstimatedChord {
   end: number;
   confidence: number | null;
   uncertain?: boolean;
+  /** Likeliest chord of an uncertain segment, offered for review only. */
+  guess?: string | null;
   bar?: number | null;
   beat?: number | null;
 }

@@ -94,7 +94,15 @@ const ChordRow = memo(function ChordRow({ chord, index, active, invalid, onChang
       </td>
       <td className="whitespace-nowrap px-3 py-1 text-xs tabular-nums text-muted">{chord.bar ? `${chord.bar}.${chord.beat}` : "—"}</td>
       <td className="whitespace-nowrap px-3 py-1 text-xs tabular-nums text-muted">
-        {chord.uncertain ? <Badge tone="warning">{t.analysis.uncertain}</Badge> : chord.confidence !== null ? `${Math.round(chord.confidence * 100)}%` : "—"}
+        {chord.uncertain && chord.guess ? (
+          <button
+            type="button"
+            onClick={() => onChange(chord.key, { chord: chord.guess! })}
+            className="min-h-9 rounded-md border border-warning/30 bg-warning/10 px-2 font-medium text-warning transition-colors duration-150 hover:bg-warning/20"
+          >
+            {t.analysis.maybe(chord.guess)}
+          </button>
+        ) : chord.uncertain ? <Badge tone="warning">{t.analysis.uncertain}</Badge> : chord.confidence !== null ? `${Math.round(chord.confidence * 100)}%` : "—"}
       </td>
       <td className="px-1 py-1">
         <Actions rowKey={chord.key} start={chord.start} name={`${chord.chord} ${formatTime(chord.start, true)}`} {...actions} />

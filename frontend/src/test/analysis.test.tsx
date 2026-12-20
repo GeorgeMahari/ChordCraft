@@ -104,7 +104,7 @@ describe("AnalysisPage", () => {
     result: {
       duration_seconds: 30, key: "C", tempo_bpm: 119.6, warnings: ["Verifică versurile."], metadata: {},
       method: { name: "lv_chordia", version: "1", kind: "model", description: "", confidence_meaning: "Cât de sigur e modelul." },
-      events: [{ chord: "Am", start: 0, end: 10, confidence: 0.9, bar: 1, beat: 1 }, { chord: "N", start: 10, end: 30, confidence: 0.1, uncertain: true }],
+      events: [{ chord: "Am", start: 0, end: 10, confidence: 0.9, bar: 1, beat: 1 }, { chord: "N", start: 10, end: 30, confidence: null, uncertain: true, guess: "F" }],
       rhythm: { tempo_bpm: 119.6, beats_per_bar: 4, beats: [], tempo_changes: [], tracker: "t" },
       lyrics: { language: "ro", language_probability: 1, transcriber: "w", lines: [{ text: "salut lume", start: 1, end: 3, words: [] }] },
     },
@@ -179,7 +179,8 @@ describe("AnalysisPage", () => {
     expect(await screen.findByRole("button", { name: "salut lume" })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Corectează acordurile" }));
-    expect(screen.getByText("nesigur")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "nesigur, poate F" }));
+    expect(screen.getByLabelText("Acord 2")).toHaveValue("F");
     const input = screen.getByLabelText("Acord 1");
     await userEvent.clear(input);
     await userEvent.type(input, "A7{Enter}");
@@ -197,7 +198,7 @@ describe("AnalysisPage", () => {
     expect(await screen.findByText("player deschis")).toBeInTheDocument();
     const saved = JSON.parse(calls.find((c) => c.url.pathname === "/api/arrangements")!.init.body as string);
     expect(saved.tablature_content).toBe("[00:00.00] A7\n[00:01.00] salut, mare");
-    expect(saved.chord_events.map((e: { chord_name: string }) => e.chord_name)).toEqual(["A7", "N"]);
+    expect(saved.chord_events.map((e: { chord_name: string }) => e.chord_name)).toEqual(["A7", "F"]);
     expect([saved.status, saved.analysis_job_id]).toEqual(["draft", "job-1"]);
   });
 });
