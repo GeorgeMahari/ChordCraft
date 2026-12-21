@@ -9,6 +9,7 @@ from sqlalchemy import engine_from_config, pool
 
 from app.core.config import get_settings
 from app.db.models import Base
+from app.db.postgres_security import SECURE_TABLES_SQL
 
 config = context.config
 if config.config_file_name is not None and config.attributes.get("configure_logger", True):
@@ -20,19 +21,33 @@ if not config.get_main_option("sqlalchemy.url"):
 target_metadata = Base.metadata
 
 
+def include_object(obj, name, type_, reflected, compare_to):  # type: ignore[no-untyped-def]
+    """Autogenerate ignores the PostgreSQL-only search indexes of migration 0003."""
+    return not (type_ == "index" and reflected and compare_to is None and str(name).endswith("_trgm"))
+
+
+def _secure_postgres_tables() -> None:
+    """RLS and privileges on every table, after any migration (see app/db/postgres_security.py)."""
+    if context.get_context().dialect.name == "postgresql":
+        context.execute(SECURE_TABLES_SQL)
+
+
 def run_migrations_offline() -> None:
     context.configure(url=config.get_main_option("sqlalchemy.url"), target_metadata=target_metadata,
-                      literal_binds=True, render_as_batch=True)
+                      literal_binds=True, render_as_batch=True, include_object=include_object)
     with context.begin_transaction():
         context.run_migrations()
+        _secure_postgres_tables()
 
 
 def run_migrations_online() -> None:
     connectable = engine_from_config(config.get_section(config.config_ini_section, {}), prefix="sqlalchemy.", poolclass=pool.NullPool)
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata, render_as_batch=True)
+        context.configure(connection=connection, target_metadata=target_metadata, render_as_batch=True,
+                          include_object=include_object)
         with context.begin_transaction():
             context.run_migrations()
+            _secure_postgres_tables()
 
 
 if context.is_offline_mode():

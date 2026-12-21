@@ -23,6 +23,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -61,7 +62,7 @@ class AuthSession(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
 
     user: Mapped[User] = relationship()
 
@@ -306,7 +307,13 @@ class Report(TimestampMixin, Base):
 
 
 class AnalysisJob(TimestampMixin, Base):
-    """Background audio-analysis job. Uploaded audio is deleted once the job finishes."""
+    """Audio-analysis job, also the queue the analysis workers take work from.
+
+    A job waits as `queued` (with its audio in the private audio store) until a worker claims
+    it. The claim is a lease: the worker must renew it while it works; if it stops (machine
+    off, network lost) the lease expires and the job goes back to the queue. The audio is
+    deleted as soon as the job ends, whatever the outcome.
+    """
 
     __tablename__ = "analysis_jobs"
 
@@ -320,7 +327,36 @@ class AnalysisJob(TimestampMixin, Base):
     result_json: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(String(500))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Same recording + method + options + pipeline version: lets a finished analysis be reused.
+    cache_key: Mapped[str | None] = mapped_column(String(64), index=True)
+    # What the worker must run: method, pipeline options and duration limit (JSON).
+    options_json: Mapped[str | None] = mapped_column(Text)
+    # Name of the uploaded audio in the private audio store while the job is not finished.
+    audio_key: Mapped[str | None] = mapped_column(String(64))
+    worker_id: Mapped[str | None] = mapped_column(String(64))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint("status IN ('queued', 'processing', 'done', 'failed')", name="ck_job_status"),
+        Index("ix_analysis_jobs_status_created", "status", "created_at"),
     )
+
+
+class AnalysisWorker(TimestampMixin, Base):
+    """A machine that runs analyses, as it last reported itself.
+
+    Workers authenticate with a token whose hash is configured on the API server
+    (CHORDCRAFT_WORKER_TOKEN_HASHES); this table only records when each was last seen and
+    what it can do, so the site can say whether analysis is currently available.
+    """
+
+    __tablename__ = "analysis_workers"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version: Mapped[str | None] = mapped_column(String(32))
+    capabilities_json: Mapped[str | None] = mapped_column(Text)
+    current_job_id: Mapped[str | None] = mapped_column(String(36))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
