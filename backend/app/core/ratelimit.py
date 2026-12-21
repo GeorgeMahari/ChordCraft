@@ -42,6 +42,10 @@ limiter = RateLimiter()
 
 
 def client_ip(request: Request) -> str:
+    """The visitor's IP: the one the trusted proxy reported (core/origin.py), else the socket's."""
+    trusted = getattr(request.state, "client_ip", None)
+    if trusted:
+        return str(trusted)
     return request.client.host if request.client else "unknown"
 
 

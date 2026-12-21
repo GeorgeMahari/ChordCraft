@@ -2,7 +2,7 @@
 
     python -m app.cli init-db                 apply database migrations (creates the DB if missing)
     python -m app.cli seed                    insert demo content (idempotent)
-    python -m app.cli backup                  copy the SQLite database to data/backups/
+    python -m app.cli backup [--label X]      verified copy of the SQLite database to data/backups/ (rotated)
     python -m app.cli reset-db --confirm RESET   delete ALL data and recreate an empty database
     python -m app.cli promote <username>      grant the moderator role
     python -m app.cli worker-token <name>     make a token for an analysis worker
@@ -99,17 +99,29 @@ def _sqlite_path() -> Path:
     return Path(url.removeprefix("sqlite:///"))
 
 
-def backup() -> Path:
+def backup(label: str | None = None, rotate_old: bool = True) -> int:
+    """Verified, rotated copy of the SQLite database (see app/dbtools/backup.py)."""
+    from app.dbtools.backup import BackupError, run_backup
+
     settings = get_settings()
     settings.ensure_dirs()
-    source = _sqlite_path()
-    if not source.exists():
-        raise SystemExit("Baza de date nu există încă.")
-    target = settings.backup_dir / f"chordcraft-{datetime.now():%Y%m%d-%H%M%S}.db"
-    with sqlite3.connect(source) as src, sqlite3.connect(target) as dst:
-        src.backup(dst)  # consistent online copy (safe while the server runs)
-    print(f"Copie de siguranță creată: {target}")
-    return target
+    try:
+        result = run_backup(
+            _sqlite_path(), settings.backup_dir, label=label, keep_daily=settings.backup_keep_daily,
+            keep_weekly=settings.backup_keep_weekly, offsite_dir=settings.backup_offsite_dir, rotate_old=rotate_old,
+        )
+    except BackupError as exc:
+        print(f"{datetime.now():%Y-%m-%d %H:%M:%S} BACKUP EȘUAT: {exc}")
+        return 1
+    rows = sum(result.tables.values())
+    print(f"{datetime.now():%Y-%m-%d %H:%M:%S} Copie verificată (integrity ok, {rows} rânduri în {len(result.tables)} tabele): {result.path}")
+    for path in result.removed:
+        print(f"  rotație: șters {path.name}")
+    if result.offsite:
+        print(f"  copie externă: {result.offsite}")
+    if result.offsite_error:
+        print(f"  ATENȚIE: copia externă a eșuat ({result.offsite_error}); copia locală este validă.")
+    return result.exit_code
 
 
 def reset_db(confirm: str | None) -> None:
@@ -117,7 +129,8 @@ def reset_db(confirm: str | None) -> None:
         raise SystemExit("Refuzat. Pentru a șterge TOATE datele rulează: python -m app.cli reset-db --confirm RESET")
     path = _sqlite_path()
     if path.exists():
-        backup()
+        if backup("before-reset") == 1:
+            raise SystemExit("Copia de siguranță a eșuat; nu am șters nimic.")
         for suffix in ("", "-wal", "-shm"):
             Path(str(path) + suffix).unlink(missing_ok=True)
     init_db()
@@ -192,7 +205,9 @@ def main(argv: list[str] | None = None) -> int | None:
     init = sub.add_parser("init-db")
     init.add_argument("--apply", action="store_true", help="apply pending migrations to an existing database")
     sub.add_parser("seed")
-    sub.add_parser("backup")
+    back = sub.add_parser("backup", help="verified copy of the SQLite database, with rotation")
+    back.add_argument("--label", help="e.g. before-update; labelled copies are never rotated away")
+    back.add_argument("--no-rotate", action="store_true")
     reset = sub.add_parser("reset-db")
     reset.add_argument("--confirm")
     prom = sub.add_parser("promote")
@@ -210,7 +225,7 @@ def main(argv: list[str] | None = None) -> int | None:
     elif args.cmd == "seed":
         seed()
     elif args.cmd == "backup":
-        backup()
+        return backup(args.label, not args.no_rotate)
     elif args.cmd == "reset-db":
         reset_db(args.confirm)
     elif args.cmd == "promote":

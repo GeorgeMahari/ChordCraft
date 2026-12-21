@@ -234,6 +234,13 @@ class Agent:
                 self.stopping.wait(self.poll_seconds)
 
 
+def client_headers(settings: Any) -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {settings.worker_token}", "User-Agent": f"chordcraft-worker/{__version__}"}
+    if settings.origin_secret:  # the API admits only callers that know it (core/origin.py)
+        headers["X-ChordCraft-Origin"] = settings.origin_secret
+    return headers
+
+
 def _setup_logging() -> None:
     settings = get_settings()
     logs = settings.resolved_data_dir / "logs"
@@ -255,7 +262,7 @@ def main() -> int:
     settings.ensure_dirs()
     clean_tmp(settings.tmp_dir)
     client = httpx.Client(
-        base_url=url, headers={"Authorization": f"Bearer {settings.worker_token}", "User-Agent": f"chordcraft-worker/{__version__}"},
+        base_url=url, headers=client_headers(settings),
         timeout=httpx.Timeout(30.0, read=300.0),
     )
     agent = Agent(client)

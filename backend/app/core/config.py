@@ -49,6 +49,15 @@ class Settings(BaseSettings):
     session_hours: int = Field(default=336, alias="CHORDCRAFT_SESSION_HOURS")
     max_upload_mb: int = Field(default=80, alias="CHORDCRAFT_MAX_UPLOAD_MB")
     max_analysis_seconds: int = Field(default=600, alias="CHORDCRAFT_MAX_ANALYSIS_SECONDS")
+    # --- Public access through a proxy (Cloudflare Pages function -> Tailscale Funnel -> this PC)
+    # When set, every request must carry this value in the X-ChordCraft-Origin header (the
+    # proxy adds it); anything else is answered 404. Required in production.
+    origin_secret: str | None = Field(default=None, alias="CHORDCRAFT_ORIGIN_SECRET")
+    # --- Backups (python -m app.cli backup)
+    backup_keep_daily: int = Field(default=14, alias="CHORDCRAFT_BACKUP_KEEP_DAILY")
+    backup_keep_weekly: int = Field(default=8, alias="CHORDCRAFT_BACKUP_KEEP_WEEKLY")
+    # Optional second copy outside data/, e.g. a OneDrive or Google Drive folder, or a USB drive.
+    backup_offsite_dir: Path | None = Field(default=None, alias="CHORDCRAFT_BACKUP_OFFSITE_DIR")
     # --- Analysis queue (API server side)
     # Workers authenticate with a bearer token; only its SHA-256 hash is configured here, as
     # comma-separated name:hash pairs (python -m app.cli worker-token NAME makes one).
