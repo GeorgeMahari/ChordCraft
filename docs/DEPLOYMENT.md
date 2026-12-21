@@ -1,185 +1,251 @@
-# Public deployment plan
+# Public deployment (free setup)
 
-Status (2026-12-21): **prepared, not deployed.** The code, migrations, SQL and migration tool are
-ready and tested. Nothing has been hosted, and the existing data has not been migrated.
-Every step below that changes a database needs the owner's confirmation first.
+Status (2026-12-21): **code ready and tested; services not yet configured.** The owner sets up
+the Cloudflare and Tailscale accounts and installs the scheduled tasks. Nothing in this
+repository does that by itself.
+
+Budget: **€0**. No subscription, card or trial is needed. The PostgreSQL/Supabase code stays in
+the project as a future option (appendix B). It is not active.
 
 ## Architecture
 
 ```
- Browser ──HTTPS──> chordcraft.<domain>  (one origin: SPA + /api)
-                     API server: FastAPI + built frontend, Caddy for TLS
-                     │   - sessions, permissions, uploads, queue, upkeep every 30 s
-                     │   - private audio store (persistent disk), audio deleted when a job ends
-                     ├──TLS──> Supabase PostgreSQL (Frankfurt), as `chordcraft_app`
-                     │
- Analysis worker ──HTTPS (outgoing only)──> /api/worker/*   (bearer token)
-   owner's Windows PC now; any server later. Models, FFmpeg, PyTorch live only here.
+ Visitor ──HTTPS──> chordcraft.pages.dev                  (Cloudflare Pages, free)
+                     ├── /*      static site (frontend/dist), served by Cloudflare
+                     └── /api/*  Pages function frontend/functions/api/[[path]].ts
+                                   adds X-ChordCraft-Origin: <secret>
+                                   │
+                                   └──HTTPS──> https://chordcraft.<tailnet>.ts.net  (Tailscale Funnel, free)
+                                                 │  TLS ends on the PC; no port opened on the router
+                                                 └──> 127.0.0.1:8000  FastAPI + SQLite (data/chordcraft.db)
+                                                        └── local analysis worker (same PC, outgoing only)
 ```
 
-- **One origin for site and API.** The session cookie stays first-party with `SameSite=Lax`,
-  so there is no CORS and no third-party cookie that browsers block. The API already
-  serves `frontend/dist`. A separate static host would need a proxy for `/api` to keep that.
-- **Supabase only as PostgreSQL.** Authentication stays as it is: argon2 password hashes, an
-  opaque session cookie, CSRF double-submit. The Supabase Data API gets no access (RLS +
-  revoked privileges, see Security).
-- **The API never analyses.** It needs neither numpy nor the models (checked: it starts and
-  answers with the audio libraries blocked). What can be analysed comes from the workers'
-  reports.
+- **One origin for site and API** (`chordcraft.pages.dev`). The session cookie stays
+  first-party (`pages.dev` is on the Public Suffix List, so the cookie belongs to this site
+  only). The existing CSRF double-submit works unchanged, and there is no CORS.
+- **The PC is the API, the database and the analysis worker.** If it is off, the static site
+  still loads (from Cloudflare) and shows "server offline". Nothing else works until the PC is
+  back: songs, login and analysis all live on the PC.
+- **Why not call the Funnel address from the browser directly:** the cookie would belong to
+  `ts.net`, which is a third-party cookie for the site and is blocked by browsers. The secret
+  would also have to be in the browser.
 
-## Analysis queue (implemented)
+## Services and their free limits (checked 2026-12-21)
 
-| Requirement | How |
-|---|---|
-| Asynchronous processing | Upload returns at once (`202`, status `queued`); workers process in the background. |
-| Job queue | The `analysis_jobs` table. Claiming is a conditional `UPDATE … WHERE status='queued'`, so two workers never get the same job (tested). |
-| Real progress | The worker relays the pipeline's stages; at most every 2 s, at least every 5 s. |
-| Cancellation | Waiting job: ends at once, audio deleted. Running job: ends at once for the user; the worker learns it within 5 s and kills the analysis process. |
-| Recovery after restart | Leases: a worker renews its job while working. If it stops (PC off, network lost, crash), the lease expires (90 s), and the upkeep returns the job to the queue. After 3 attempts the job fails with an explanation. A worker that restarts returns its own jobs at once. API restarts lose nothing (database + disk). |
-| Separation from the API | Workers use only `/api/worker/*` over HTTPS with a token. They have no database credentials. |
-| More workers later | Run another worker with its own token. `CHORDCRAFT_ANALYSIS_WORKERS` also runs N analyses on one machine. |
-| PC off for a long time | Site, login, songs, player and editor keep working (they never touch the worker). Uploads are still accepted and wait; the page says the analysis computer is off and the job starts by itself. A job nobody takes within 7 days fails with a message, and its audio is deleted. Each user can have at most 3 waiting jobs (bounded disk use). |
-
-Measured end to end with real processes (API + worker, 2-minute recording): worker killed
-mid-analysis, job back in the queue after 19 s (8 s lease in the test), finished correctly
-after the worker restarted, and no audio left on either side.
-
-## Recommended hosting and estimated cost
-
-Prices were checked 2026-12-21 from public pricing pages and reviews. They are excluding
-VAT, change often, and must be confirmed before ordering.
-
-| Part | Choice | Monthly |
+| Service | Free plan | What matters here |
 |---|---|---|
-| Database | Supabase Free, Frankfurt (500 MB; pauses after 7 days of inactivity; no downloadable backups) | €0 |
-| API + frontend | Hetzner Cloud CX23 (2 vCPU, 4 GB, 40 GB disk, 20 TB traffic), Germany, + IPv4 | ≈ €6 |
-| TLS | Caddy (automatic Let's Encrypt) | €0 |
-| Domain | `.ro` / `.com` ≈ €10–15 per year | ≈ €1 |
-| Analysis worker | owner's PC (electricity only) | €0 |
-| **Total** | | **≈ €7 / month** |
+| Cloudflare Pages | Unlimited static requests and bandwidth; 500 builds/month; files ≤ 25 MiB | Builds from GitHub `main`. |
+| Pages Functions (Workers Free) | 100 000 requests/day (shared), 10 ms CPU per request; request body ≤ 100 MB | Only `/api/*` counts. The proxy uses well under 1 ms of CPU; waiting for the PC does not count as CPU. Over the daily quota, `/api` answers an error until midnight UTC. The static site keeps working. |
+| Tailscale Personal | Free, 3 users, 100 devices; Funnel included | Funnel is **beta**. Its bandwidth limits are not published. Ports 443/8443/10000 only. Personal, non-commercial use. |
+| GitHub | Free repository | Source for Pages builds. |
 
-Options:
-- **Supabase Pro** ($25/month): projects never pause, daily backups. Recommended once
-  real users depend on the site. Total ≈ €30/month.
-- **Fly.io** instead of Hetzner: 512 MB machine ≈ $3.7 + 10 GB volume ≈ $1.5. Cheaper, but
-  512 MB is tight for 80 MB uploads, and more pieces to configure. **Render** Starter $7 +
-  disk $0.25/GB.
-- **Dedicated worker later:** a 4 GB VPS can run chord analysis only. Separation + lyrics
-  needs about 2 GB free per analysis, so plan 8 GB (≈ €10–15/month in 2026 prices) or a GPU
-  machine billed per hour.
-
-Why Hetzner: always on (no sleeping), a real persistent disk for waiting audio, enough memory
-for uploads, EU location next to Supabase Frankfurt (low database latency), and a flat price.
-
-Free-plan safeguards: the API's upkeep queries the database every 30 s, which normally counts
-as activity. Still check that the project is not paused, and keep the nightly `pg_dump`
-(below), since the free plan has no downloadable backups.
+Rejected for this setup:
+- **Cloudflare Tunnel** needs a domain on Cloudflare: a paid domain, or a free one that takes
+  weeks to approve. Quick tunnels get a random URL on every start.
+- **ngrok Free:** 1 GB/month and an interstitial page.
+- **GitHub Pages:** static only, and its terms exclude this kind of SaaS use.
+- **Supabase Free:** pauses after 7 days without activity. Not needed while the PC holds
+  SQLite.
 
 ## Security
 
-- **Secrets only in environment variables** of the API host (systemd `EnvironmentFile`
-  with mode 600, outside the repository) and in the Windows user environment on the worker.
-  Never in Git, in `frontend/`, or in a file of the project. The frontend receives no key at all:
-  it only calls its own origin.
-- **Database roles** (`db/supabase/01_setup.sql`, `backend/app/db/postgres_security.py`):
-  - `postgres`: owner, used only for migrations (`CHORDCRAFT_MIGRATION_DATABASE_URL`).
-  - `chordcraft_app`: the API's login. It can only `SELECT/INSERT/UPDATE/DELETE` rows. It has no
-    DDL and no access to `alembic_version`. It has statement and idle-transaction timeouts.
-  - `anon`, `authenticated` (Supabase Data API): no privileges on any table or sequence, and
-    no RLS policy applies to them. Default privileges are revoked for future tables too.
-  - RLS is enabled on every table. The only policy, `chordcraft_app_rows`, applies to
-    `chordcraft_app`. It is reapplied after every migration, so new tables are covered.
-  - Verified on PostgreSQL 17 with Supabase-like roles: the app role is refused DDL,
-    `DROP` and `alembic_version`.
-- **Workers:** 256-bit random tokens. The API stores only their SHA-256 hashes and derives the
-  worker's name from them. A worker can touch only the job it holds. Audio is never served to
-  browsers. Failed token attempts are rate-limited.
-- **Production settings:** `CHORDCRAFT_ENV=production`, `CHORDCRAFT_COOKIE_SECURE=true`,
-  `CHORDCRAFT_EXPOSE_SYSTEM_INFO=false`, `CHORDCRAFT_CORS_ORIGINS=` (same origin).
-  uvicorn behind Caddy needs `--proxy-headers --forwarded-allow-ips 127.0.0.1`, otherwise
-  every visitor has Caddy's IP and the login rate limit would block everyone at once.
-
-## SQLite → PostgreSQL compatibility (checked)
-
-| Topic | Finding |
+| Threat | Protection |
 |---|---|
-| Types | Only portable SQLAlchemy types; `Boolean`, `DateTime(timezone=True)`, `Text`, `Float`. |
-| Dates | SQLite stores them without a time zone; they were written in UTC and are copied as UTC (`timestamptz`). |
-| Text length | SQLite does not enforce `VARCHAR(n)`; the tool checks every value first. Current data: all fit. |
-| NUL characters | PostgreSQL refuses them in text; checked first. Current data: none. |
-| LIKE | Case-sensitive in PostgreSQL, case-insensitive in SQLite. Search compares lowercase `normalized_*` columns and canonical chord tokens, so the results are the same (tested). |
-| IDs | Copied as they are; sequences are moved past the largest ID (tested: the next user gets ID 3). |
-| Search speed | `LIKE '%…%'` read whole tables; PostgreSQL gets `pg_trgm` GIN indexes (migration 0003). |
-| Full test suite | 395 tests pass on SQLite **and** on PostgreSQL 17 (`CHORDCRAFT_TEST_DATABASE_URL`). |
+| Someone finds the `*.ts.net` address (it is public and appears in certificate logs) and calls the API directly | `backend/app/core/origin.py`: every request without the exact secret (`hmac.compare_digest`) gets a bare `404 Not Found` before routing, sessions or upload handling. Nothing reveals that ChordCraft is there. |
+| "Requests from 127.0.0.1 are local" | Not trusted: Funnel delivers public traffic from 127.0.0.1. There is no localhost exception; the local worker sends the secret too. |
+| The secret leaks through an error, log or response | The header is removed from the request before the application sees it. Tests check bodies, headers and logs for it (`tests/test_origin.py`). The real processes were scanned too: 0 occurrences in the uvicorn, worker and backup logs. |
+| Visitor forges `X-ChordCraft-*` or `X-Forwarded-For` | The proxy drops every `X-ChordCraft-*`, `CF-*` and forwarding header from the visitor before adding its own. uvicorn runs with `--no-proxy-headers`. |
+| Rate limits: everyone looks like the proxy | The proxy sends the visitor's IP (`CF-Connecting-IP`) as `X-ChordCraft-Client-IP`. The API trusts it only together with a valid secret, and the limits count it per visitor (tested). |
+| Preview deployments of other branches use the secret | The function answers only on `PRODUCTION_HOST`. Also set the variables for the Production environment only, and disable preview builds. |
+| Login and CSRF through the proxy | Cookies pass through unchanged (several `Set-Cookie` headers stay separate), with `Secure` in production. Tested end to end against a real uvicorn: register, session, a forged or missing CSRF token gives 403. |
+| Caching personal answers | API answers carry `Cache-Control: no-store` (API middleware and proxy). |
+| API documentation | `/api/docs` and `/api/openapi.json` are off in production. |
+| Static site | `frontend/public/_headers`: CSP (own origin, YouTube iframe/thumbnails, Google Fonts), HSTS, `frame-ancestors 'none'`, nosniff, Referrer-Policy, Permissions-Policy. |
+| Local network | The API listens only on 127.0.0.1. Funnel publishes only port 8000 of this PC. |
+| Secrets in Git or the frontend | Only in Windows user environment variables (PC) and the Pages secret `ORIGIN_SECRET` (encrypted). Neither is in the repository or the built site. |
 
-## Data migration (prepared, tested on a disposable PostgreSQL)
+Production settings (set by `scripts/serve.ps1`): `CHORDCRAFT_ENV=production`,
+`CHORDCRAFT_COOKIE_SECURE=true`, `CHORDCRAFT_CORS_ORIGINS=` (empty). The API refuses to start
+in production without `CHORDCRAFT_ORIGIN_SECRET`.
 
-`python -m app.cli migrate-to-postgres --check | --execute`
-(`backend/app/dbtools/migrate_to_postgres.py`):
+### Uploads up to 80 MB
 
-1. Copies the SQLite file with the online backup API. The original is never opened for
-   writing; checked: its hash was unchanged afterwards.
-2. Brings the **copy** to the latest schema.
-3. Refuses a target that is not at the same revision or that already holds data.
-4. Copies every table, parents first, in **one transaction**, then reads every table back and
-   compares the row count and a SHA-256 of all values in primary-key order.
-5. `--check` rolls back (nothing written). `--execute` commits only if every table matches.
-6. Writes a report (tables, rows, checksums; no data, no secrets) to `data/backups/`.
+The limit stays at 80 MB. Every hop streams the upload:
+- Cloudflare's request body limit is 100 MB on the free plan.
+- The proxy passes the request stream on as it is. A test checks that it reads at most one
+  chunk ahead of the PC.
+- The API spools the upload to disk.
 
-Dry run of the real data (159 rows in 15 tables): every table matched.
+Measured with real processes: an 80 MB upload through the proxy into uvicorn was accepted
+(202) in about 2 s. The file arrived complete in the private queue. The API's peak memory
+rose by about 1 MB. Over 80 MB is refused with 413.
 
-## Steps to go live (each needs the owner's go-ahead)
+Note on the measurement: Node's own `fetch` (undici) holds the whole upload in memory when it
+forwards a stream. That affects only a Node test harness, not Cloudflare, whose runtime streams
+request bodies. With a fetch that respects backpressure, the proxy held about 10 MB at peak,
+the same as a plain Node pipe.
 
-1. **Local database** (schema change, confirm first): `python -m app.cli backup`, then
-   `python -m app.cli init-db --apply`. SQL: `db/sqlite/0002_0003_existing_local_db.sql`. The launch
-   scripts no longer migrate an existing database on their own; until this step, `dev.ps1`
-   stops with this message.
-2. **Supabase:** create the project (region Frankfurt `eu-central-1`) → SQL editor: run
-   `db/supabase/01_setup.sql`, typing a generated password for `chordcraft_app`. → Disable or
-   restrict the Data API.
-3. **Schema** (confirm first): with `CHORDCRAFT_MIGRATION_DATABASE_URL` = the `postgres`
-   connection string of the **session pooler** (port 5432, IPv4, `?sslmode=require`), run
-   `python -m app.cli init-db`. SQL: `db/supabase/02_schema.sql`.
-4. **Data:** `migrate-to-postgres --check`, review the report, then `--execute` (confirm first).
-5. **Server:** CX23 Ubuntu LTS, SSH keys only, firewall 22/80/443, unattended upgrades.
-   Python venv with `requirements.txt` (not `requirements-ml.txt`), `npm run build`,
-   systemd unit for uvicorn (`--proxy-headers`, 2 workers), Caddy for
-   `chordcraft.<domain>` → `127.0.0.1:8000`, `/var/lib/chordcraft` as `CHORDCRAFT_DATA_DIR`.
-6. **Worker token:** `python -m app.cli worker-token pc` → hash into the server environment,
-   token into the PC's user environment → `.\scripts\worker.ps1`. Optionally a Task Scheduler
-   task "at log on" to start it automatically.
-7. **Backups:** nightly `pg_dump` (as `postgres`, password from the environment) on the server,
-   7 days kept; weekly copy off the server.
-8. **Check:** register, publish, search, player; upload while the worker is off (queued),
-   start the worker (done); cancel; restart the API during a job (job continues).
+Home upload speed matters more than any limit. At 10 Mbit/s upload, sending an 80 MB file
+on to the PC takes about a minute.
 
-## Environment variables
+## Availability
 
-API server:
-
-| Variable | Value |
+| PC state | What visitors get |
 |---|---|
-| `CHORDCRAFT_ENV` | `production` |
-| `CHORDCRAFT_DATABASE_URL` | Supabase session pooler, user `chordcraft_app.<project-ref>`, `sslmode=require` |
-| `CHORDCRAFT_MIGRATION_DATABASE_URL` | same, user `postgres.<project-ref>` (only while migrating) |
-| `CHORDCRAFT_DATA_DIR` | `/var/lib/chordcraft` (audio queue + backups; persistent) |
-| `CHORDCRAFT_COOKIE_SECURE` | `true` |
-| `CHORDCRAFT_CORS_ORIGINS` | empty (same origin) |
-| `CHORDCRAFT_EXPOSE_SYSTEM_INFO` | `false` |
-| `CHORDCRAFT_WORKER_TOKEN_HASHES` | `pc:<sha256>[,server2:<sha256>]` |
-| `CHORDCRAFT_JOB_LEASE_SECONDS` / `_MAX_ATTEMPTS` / `QUEUE_TTL_HOURS` / `MAX_PENDING_JOBS_PER_USER` | 90 / 3 / 168 / 3 |
-| `YOUTUBE_API_KEY` | optional |
+| On, logged in, server task running | Everything. |
+| Off, asleep, no network, or server stopped | The site loads; a banner says the server is off, and the page checks again every 30 s (one request each time). API calls answer `503 server_offline` within 20 s at most. |
+| PC back on | The scheduled task starts the server at logon. Waiting analysis jobs continue from the queue, and nothing is lost. |
 
-Worker: `CHORDCRAFT_API_URL` (https), `CHORDCRAFT_WORKER_TOKEN`, optionally
-`CHORDCRAFT_ANALYSIS_WORKERS`, `CHORDCRAFT_MODELS_DIR`.
+- **Power settings:** set "Sleep: Never" while plugged in (Settings > System > Power). The
+  scheduled task runs only while the user is logged in; a locked screen is fine.
+- Single machine: a disk failure loses everything since the last off-site backup.
+- Two vendors (Cloudflare and Tailscale) must both work. Funnel is beta and could change its
+  terms or limits.
+- Personal, non-commercial project only: that is a condition of Tailscale's free plan.
+
+## Backups
+
+`python -m app.cli backup` (`backend/app/dbtools/backup.py`), run daily by
+`scripts/backup-daily.ps1`:
+1. A consistent copy with SQLite's online backup API, safe while the server writes. Each
+   backup is one self-contained file in `data/backups/`.
+2. Verified before it counts: `integrity_check`, `foreign_key_check`, and the row count of
+   every table compared with the source. A bad copy is renamed `*.invalid` and the command
+   fails (exit 1).
+3. Rotation keeps the newest copy of each of the last 14 days and of each of the last 8 weeks.
+   Labelled copies (`*-before-update.db`, `*-before-migration-*.db`, `*-before-reset.db`) are
+   never deleted.
+4. Off-site copy (optional) to `CHORDCRAFT_BACKUP_OFFSITE_DIR`, e.g. a OneDrive folder or a
+   USB drive. The folder must already exist; it is never created, to avoid writing to the
+   wrong disk. If it is missing or the copy fails, the local backup still stands and the exit
+   code is **2** (Task Scheduler shows it as the last result). Tested: folder missing, a file
+   in its place, disk full.
+5. Log: `data/logs/backup.log`.
+
+### Restore
+
+1. `.\scripts\stop.ps1`. If the scheduled task is installed, first run
+   `Stop-ScheduledTask -TaskName 'ChordCraft Server'`.
+2. Make a copy of the current state anyway: `.\scripts\backup.ps1`.
+3. Delete `data\chordcraft.db-wal` and `data\chordcraft.db-shm`, and copy the chosen backup
+   over `data\chordcraft.db`.
+4. Start the server again. If the backup is from an older version, `serve.ps1` lists the
+   migrations to apply.
+
+## Updates without data loss
+
+`.\scripts\update.ps1` does the following:
+1. Refuses if there are uncommitted changes.
+2. Stops the server.
+3. Makes a labelled, verified backup (`before-update`). If it fails, nothing changes.
+4. Runs `git pull --ff-only` and installs the requirements.
+5. Lists new migrations and applies them only with `-ApplyMigrations`.
+6. Starts the server again.
+
+The frontend updates itself: Cloudflare Pages builds `main` after every merge.
+
+## Manual setup (by the owner)
+
+1. **Secrets:** `.\scripts\setup-secrets.ps1` creates the origin secret and the worker token
+   as Windows user variables. It prints the origin secret once, for Cloudflare.
+2. **Database:** already migrated (2026-12-21, backup
+   `data/backups/chordcraft-20261221-224925-before-migration-0002-0003.db`).
+3. **Test locally:** `.\scripts\serve.ps1`. It should print "ChordCraft ruleaza (productie)".
+   Stop it with `.\scripts\stop.ps1`. Development (`dev.ps1`) keeps working as before, without
+   the secret.
+4. **Tailscale:**
+   1. Install Tailscale for Windows and sign in. Use a sign-in method whose name you do not
+      mind appearing in the tailnet name.
+   2. Admin console > Machines: rename this PC to `chordcraft`.
+   3. Admin console > DNS: check the tailnet name (`*.ts.net`). Choose a random-looking one
+      without personal information.
+   4. Enable HTTPS certificates. In Access controls, allow Funnel for this machine; the
+      console offers it the first time.
+   5. In a terminal: `tailscale funnel --bg 127.0.0.1:8000`. Then run `tailscale funnel status`
+      to note the URL (`https://chordcraft.<tailnet>.ts.net`).
+   6. Check: opening that URL in a browser must show only `Not Found`.
+5. **Cloudflare Pages:**
+   1. Go to Workers & Pages > Create > Pages > Connect to Git, and choose the GitHub repository.
+   2. Production branch: `main`. Root directory: `frontend`. Build command: `npm run build`.
+      Output: `dist`.
+   3. Settings > Variables and Secrets, environment **Production**:
+      - `ORIGIN_URL` = the Funnel URL;
+      - `PRODUCTION_HOST` = `<project>.pages.dev`;
+      - `ORIGIN_SECRET` = the value from step 1, as an **encrypted secret**.
+   4. Settings > Builds: disable automatic preview deployments, or limit them to no branches.
+   5. Merge `George` into `main` (on request) and wait for the build. Then check the site:
+      register, log in, search, player, and an analysis.
+6. **Autostart** (when you decide to): `.\scripts\install-autostart.ps1`. Use `-WhatIf` first
+   to see the two tasks. To remove them: `.\scripts\uninstall-autostart.ps1`.
+7. **Off-site backups** (recommended):
+   `[Environment]::SetEnvironmentVariable('CHORDCRAFT_BACKUP_OFFSITE_DIR', '<folder>', 'User')`.
+
+Rotating the origin secret: run `.\scripts\setup-secrets.ps1 -Rotate`. Then update
+`ORIGIN_SECRET` in Pages, redeploy (Deployments > Retry), and restart `serve.ps1`.
+
+## Environment variables (PC, Windows user environment)
+
+| Variable | Set by | Purpose |
+|---|---|---|
+| `CHORDCRAFT_ORIGIN_SECRET` | `setup-secrets.ps1` | Shared with the Pages function (`ORIGIN_SECRET`). |
+| `CHORDCRAFT_WORKER_TOKEN` | `setup-secrets.ps1` | Local worker's token. |
+| `CHORDCRAFT_WORKER_TOKEN_HASHES` | `setup-secrets.ps1` | `local:<sha256>`; add `name:<sha256>` for other workers. |
+| `CHORDCRAFT_BACKUP_OFFSITE_DIR` | owner, optional | Off-site backup folder. |
+| `CHORDCRAFT_BACKUP_KEEP_DAILY` / `_WEEKLY` | optional | 14 / 8. |
+
+`serve.ps1` sets `CHORDCRAFT_ENV`, `CHORDCRAFT_COOKIE_SECURE`, `CHORDCRAFT_CORS_ORIGINS` and the
+worker's `CHORDCRAFT_API_URL`.
+
+## Analysis queue
+
+| Requirement | How |
+|---|---|
+| Asynchronous processing | Upload returns at once (`202`, status `queued`); the worker processes in the background. |
+| Job queue | The `analysis_jobs` table. Claiming is a conditional `UPDATE … WHERE status='queued'`, so two workers never get the same job. |
+| Real progress | The worker relays the pipeline's stages, at most every 2 s and at least every 5 s. |
+| Cancellation | A waiting job ends at once and its audio is deleted. A running job ends at once for the user; the worker learns it within 5 s and kills the analysis process. |
+| Recovery after restart | The worker holds a lease on its job and renews it while working. If the worker stops, the lease expires after 90 s and the upkeep returns the job to the queue. After 3 attempts the job fails with an explanation. |
+| More workers | Another PC can run `scripts\worker.ps1` with its own token (`CHORDCRAFT_API_URL` = the site, which goes through the proxy). |
 
 ## Known limits
 
-- A worker counts as "online" for 45 s after its last contact, so for up to 45 s after the PC
-  goes off the page may still say it is connected. The job itself is requeued when its lease
-  expires (90 s) plus at most one upkeep cycle (30 s).
-- Three interruptions of the same job (e.g. the PC turned off three times during it) make it
-  fail. The user can upload it again.
-- The waiting audio lives on the API server's disk. A second API server would need shared
-  storage. `app/audio/store.py` is the place to add S3-compatible storage.
-- The rate limiter is in memory (per API process), which is enough for one server.
+- A worker counts as "online" for 45 s after its last contact.
+- Three interruptions of the same job make it fail. The user can upload it again.
+- The rate limiter is in memory, which is enough for one API process.
+- The offline check costs one Pages Function request every 30 s per open tab while the PC is
+  off.
+
+---
+
+## Appendix A: paid options (not used)
+
+Kept for reference; none of these is active or needed.
+
+| Option | Monthly (2026-12) | When it would make sense |
+|---|---|---|
+| Hetzner Cloud CX23 (API always on) + domain | ≈ €7 | The site must work while the PC is off. |
+| Supabase Pro | ≈ $25 | Managed PostgreSQL with backups and no pausing. |
+| A dedicated analysis server (8 GB) | ≈ €10–15 | Analyses without the PC. |
+| A domain on Cloudflare + Cloudflare Tunnel | ≈ €1 (domain only) | A stable own address instead of `ts.net`, without Funnel's beta limits. |
+
+## Appendix B: PostgreSQL / Supabase (prepared, inactive)
+
+The code is kept and tested, but nothing uses it unless `CHORDCRAFT_DATABASE_URL` points to
+PostgreSQL.
+
+- psycopg 3 support, pool settings, and Supavisor transaction mode on port 6543.
+- Migration 0003 adds `pg_trgm` indexes on PostgreSQL only.
+- RLS on every table and a least-privilege role `chordcraft_app`
+  (`db/supabase/01_setup.sql`, `backend/app/db/postgres_security.py`).
+- Offline schema SQL: `db/supabase/02_schema.sql`.
+- Data copy with verification: `python -m app.cli migrate-to-postgres --check | --execute`.
+  It copies everything in one transaction, checks row counts and a SHA-256 per table, and
+  never writes to the original.
+- The full test suite passes on SQLite and on PostgreSQL 17 (`CHORDCRAFT_TEST_DATABASE_URL`).
+
+Compatibility findings:
+- Dates are stored as UTC.
+- `VARCHAR` lengths and NUL characters are checked before copying.
+- `LIKE` case behaviour matches because search uses the lowercase `normalized_*` columns.
+- Sequences are reset after the copy.

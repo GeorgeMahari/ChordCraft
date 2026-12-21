@@ -32,9 +32,12 @@ If your execution policy already allows local scripts, you can run `.\scripts\de
 | `scripts\setup.ps1 [-Seed] [-SkipAudio] [-SkipModels]` | Create the venv, install dependencies, download the audio models, create `.env`, run migrations, optionally load demo data. `-SkipModels` keeps only the classical chord estimator |
 | `scripts\dev.ps1 [-Open]` | Start backend and frontend in the background, check health, and print log tails if something fails |
 | `scripts\stop.ps1` | Stop the processes started by `dev.ps1` or `serve.ps1` (including child processes) |
-| `scripts\serve.ps1 [-Port 8000] [-SkipBuild]` | Single-process mode: build the frontend and serve it from FastAPI (closest to a packaged/desktop build) |
+| `scripts\serve.ps1 [-Port 8000] [-NoWorker]` | Production mode for the public site: API on 127.0.0.1 plus the local worker, restarted if they stop. Needs the secrets and a migrated database |
+| `scripts\setup-secrets.ps1 [-Rotate]` | Create the origin secret and worker token as Windows user variables; prints the value for Cloudflare Pages once |
+| `scripts\update.ps1 [-ApplyMigrations]` | Stop, back up (`before-update`), `git pull`, install, migrate only on request, start again |
+| `scripts\install-autostart.ps1 [-WhatIf]` | Register the "ChordCraft Server" (at logon) and "ChordCraft Backup" (daily 03:00) scheduled tasks; `uninstall-autostart.ps1` removes them |
 | `scripts\test.ps1` | Backend pytest, TypeScript strict check, and Vitest |
-| `scripts\backup.ps1` | Consistent online copy of the SQLite DB into `data\backups\` |
+| `scripts\backup.ps1` / `backup-daily.ps1` | Verified copy of the SQLite DB into `data\backups\`; the daily one also rotates (14 daily, 8 weekly), copies off-site if configured, and logs to `data\logs\backup.log` |
 | `scripts\reset-db.ps1 [-Seed]` | **Deletes all data** after you type `RESET` (a backup is made first) |
 
 Logs from `dev.ps1` go to `.run\backend.log*` and `.run\frontend.log*`.
@@ -70,7 +73,7 @@ Other CLI commands: `python -m app.cli download-models`, `python -m app.cli back
 chordcraft/
 ├── branding.json              # app name/tagline (single source)
 ├── .env.example               # configuration template (copy to .env)
-├── scripts/                   # PowerShell: setup, dev, stop, serve, test, backup, reset-db
+├── scripts/                   # PowerShell: setup, dev, stop, serve, secrets, backup, autostart, update, test, reset-db
 ├── data/                      # (git-ignored) SQLite DB, backups/, models/, tmp/ (disposable audio)
 ├── backend/
 │   ├── alembic/               # migrations
@@ -87,6 +90,9 @@ chordcraft/
 │   │   └── api/routes/        # auth, songs, arrangements, chords, community, audio, system
 │   └── tests/                 # pytest (temporary DBs only)
 └── frontend/
+    ├── edge/proxy.ts                          # Cloudflare Pages proxy /api -> this PC (adds the origin secret)
+    ├── functions/api/[[path]].ts              # Pages function entry for /api/*
+    ├── public/_headers                        # CSP, HSTS and caching for the static site
     └── src/
         ├── config/  i18n/  stores/  lib/      # branding, ro messages, zustand, API client & hooks
         ├── components/ui/                     # design system: Button, Field, Card, Dialog, Toast, States
@@ -153,7 +159,11 @@ Upload a recording you have the right to process (MP3, WAV, FLAC, M4A, OGG and o
 
 Architecture, measured accuracy, limitations and licences: [`docs/AUDIO_ENGINE.md`](docs/AUDIO_ENGINE.md).
 
-Analyses run on a separate **analysis worker** (`python -m app.worker_agent`), not in the API. Uploads wait in a queue that survives restarts, and a worker that disappears has its job requeued. `scripts/dev.ps1` starts a local worker automatically. Public deployment plan (Supabase, hosting, costs, security): [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+Analyses run on a separate **analysis worker** (`python -m app.worker_agent`), not in the API. Uploads wait in a queue that survives restarts, and a worker that disappears has its job requeued. `scripts/dev.ps1` starts a local worker automatically.
+
+### Public site (free)
+
+The site can go public at no cost. Cloudflare Pages serves the frontend, and a Pages function forwards `/api` through Tailscale Funnel to this PC. The PC runs the API, SQLite and the worker (`scripts/serve.ps1`). The API answers only requests that carry the proxy's secret. Backups are daily, verified and rotated. Setup, limits, security, backups and updates: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). PostgreSQL/Supabase support is kept there as an inactive option.
 
 **YouTube and audio:** ChordCraft never downloads or extracts audio from YouTube, whose official API does not provide it. A linked video plays in sync with the chords, and the analysis uses the file you upload.
 
@@ -161,15 +171,14 @@ Analyses run on a separate **analysis worker** (`python -m app.worker_agent`), n
 
 ## Security notes and production checklist
 
-Already in place: Argon2 password hashing; opaque session tokens stored only as SHA-256 hashes; an HttpOnly, SameSite=Lax cookie (`Secure` via config); CSRF double-submit on every unsafe `/api` request; strict Pydantic input models (`extra="forbid"` against mass assignment); backend authorization checks everywhere; parameterized queries only (LIKE input escaped); request-size limits; in-memory rate limits on login/register/uploads/contributions; consistent error bodies without stack traces; upload sniffing, random file names and path-traversal guard; uploads deleted after analysis; secrets only in `.env` (git-ignored); analysis workers authenticated by hashed bearer tokens; on PostgreSQL, RLS on every table and a least-privilege application role.
+Already in place: Argon2 password hashing; opaque session tokens stored only as SHA-256 hashes; an HttpOnly, SameSite=Lax cookie (`Secure` via config); CSRF double-submit on every unsafe `/api` request; strict Pydantic input models (`extra="forbid"` against mass assignment); backend authorization checks everywhere; parameterized queries only (LIKE input escaped); request-size limits; in-memory rate limits on login/register/uploads/contributions; consistent error bodies without stack traces; upload sniffing, random file names and path-traversal guard; uploads deleted after analysis; secrets only in environment variables or `.env` (git-ignored); analysis workers authenticated by hashed bearer tokens. For the public site there is also an origin secret: requests without it get a bare 404. The visitor's IP is trusted only from the proxy, API answers are `no-store`, the API docs are off in production, and the static site has a CSP and HSTS (`frontend/public/_headers`). On PostgreSQL there is RLS on every table and a least-privilege application role.
 
 Before deploying publicly:
 
-- [ ] Serve over HTTPS and set `CHORDCRAFT_COOKIE_SECURE=true` and `CHORDCRAFT_ENV=production`.
-- [ ] Use PostgreSQL (`CHORDCRAFT_DATABASE_URL`) with regular backups: prepared for Supabase, see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
-- [ ] Replace the in-memory rate limiter with a shared store (e.g. Redis) when running multiple workers.
-- [ ] Restrict `CHORDCRAFT_CORS_ORIGINS` to your domain (or serve UI and API from the same origin via `serve.ps1`).
-- [ ] Put a reverse proxy in front (request-size limits, timeouts, security headers, CSP).
+- [x] HTTPS, `Secure` cookies, production mode, same origin, security headers: `scripts/serve.ps1` + Cloudflare Pages (see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)).
+- [x] Daily verified backups with rotation and an optional off-site copy (`scripts/backup-daily.ps1`).
+- [ ] Configure the free services and the secrets ([`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md), "Manual setup").
+- [ ] Replace the in-memory rate limiter with a shared store (e.g. Redis) if more than one API process is ever run.
 - [ ] Add email verification and password reset, which are not implemented yet.
 - [ ] Build a moderation UI and a copyright takedown process (`python -m app.cli promote <user>` and the `/api/reports` endpoints exist).
 - [ ] Review YouTube API quota and policy compliance if you enable the key.
@@ -202,7 +211,7 @@ Before deploying publicly:
 - Chords, lyrics and tempo are estimates and need review; fast chord changes are the weakest case. Details in [`docs/AUDIO_ENGINE.md`](docs/AUDIO_ENGINE.md#known-limitations).
 - The editor is text-based. The design leaves room for a visual fretboard editor, but none exists yet.
 - There is no email verification, password reset, moderation UI, or i18n catalog other than Romanian.
-- The rate limiter and job runner are single-process (fine for local use).
+- The rate limiter is single-process (fine for one API process).
 
 ## Suggested next steps
 
@@ -210,5 +219,5 @@ Before deploying publicly:
 2. Add a moderation dashboard (reports, validation status, proposals queue).
 3. Add a visual fretboard/tab editor and inline diff view for proposals and revisions.
 4. Add an English message catalog and a locale switch.
-5. Package as a desktop app (Tauri) using the single-process `serve` mode.
-6. Move to PostgreSQL plus a shared rate limiter for public deployment.
+5. Package as a desktop app (Tauri).
+6. If the site must work while the PC is off: an always-on API host (appendix A of `docs/DEPLOYMENT.md`), with PostgreSQL already prepared.
