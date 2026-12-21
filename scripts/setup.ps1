@@ -67,7 +67,8 @@ Step "Baza de date (migratii Alembic)"
 Push-Location $backend
 try {
   & $venvPython -m app.cli init-db
-  if ($LASTEXITCODE -ne 0) { throw "Initializarea bazei de date a esuat." }
+  if ($LASTEXITCODE -eq 3) { Write-Host "Migrarile nu au fost aplicate (baza exista deja). Dupa backup: python -m app.cli init-db --apply" -ForegroundColor Yellow }
+  elseif ($LASTEXITCODE -ne 0) { throw "Initializarea bazei de date a esuat." }
   if ($Seed) { & $venvPython -m app.cli seed }
 } finally { Pop-Location }
 

@@ -19,8 +19,14 @@ if (-not $SkipBuild) {
 }
 $venvPython = Join-Path $backend ".venv\Scripts\python.exe"
 Push-Location $backend
-& $venvPython -m app.cli init-db | Out-Null
+$migration = & $venvPython -m app.cli init-db
+$migrated = $LASTEXITCODE
 Pop-Location
+if ($migrated -eq 3) {
+  $migration | ForEach-Object { Write-Host $_ }
+  throw "Baza de date are migrari neaplicate; scriptul nu o modifica. Dupa backup: cd backend; .venv\Scripts\python -m app.cli init-db --apply"
+}
+if ($migrated -ne 0) { throw "Initializarea bazei de date a esuat." }
 $log = Join-Path $runDir "serve.log"
 $p = Start-Process -FilePath $venvPython -ArgumentList "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "$Port" `
   -WorkingDirectory $backend -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -WindowStyle Hidden
