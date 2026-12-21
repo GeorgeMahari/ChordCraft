@@ -33,6 +33,10 @@ def test_copy_is_verified_and_matches_the_source(source: Path, tmp_path: Path) -
     writer.close()
     assert result.tables == {"songs": 3, "users": 3} and result.exit_code == 0
     assert verify(result.path) == result.tables
+    # one self-contained file, even though the source is in WAL mode
+    with sqlite3.connect(result.path) as copy:
+        assert copy.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+    assert sorted(p.name for p in result.path.parent.iterdir()) == [result.path.name]
 
 
 def test_a_bad_copy_is_set_aside_and_reported(source: Path, tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -94,6 +98,7 @@ def test_offsite_copy_when_available(source: Path, tmp_path: Path) -> None:
     offsite.mkdir(parents=True)
     result = run_backup(source, tmp_path / "backups", offsite_dir=offsite)
     assert result.offsite == offsite / result.path.name and verify(result.offsite) == result.tables
+    assert [p.name for p in offsite.iterdir()] == [result.path.name]
 
 
 @pytest.mark.parametrize("make_offsite", ["missing", "is_a_file", "copy_fails"])

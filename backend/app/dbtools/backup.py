@@ -84,6 +84,9 @@ def _copy(source: Path, target: Path) -> dict[str, int]:
         src.backup(dst)
         counts = _table_counts(src)
         src.execute("COMMIT")
+        # The copy inherits WAL mode from the source; a backup must be one self-contained file
+        # (opening a WAL file, even read-only, creates -wal/-shm files next to it).
+        dst.execute("PRAGMA journal_mode=DELETE")
         return counts
     finally:
         dst.close()
@@ -118,6 +121,8 @@ def rotate(directory: Path, keep_daily: int, keep_weekly: int) -> list[Path]:
     victims = rotation_victims([p for p in directory.iterdir() if p.is_file()], keep_daily, keep_weekly)
     for path in victims:
         path.unlink()
+        for suffix in ("-wal", "-shm", "-journal"):
+            Path(str(path) + suffix).unlink(missing_ok=True)
     return victims
 
 
