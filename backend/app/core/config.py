@@ -21,6 +21,14 @@ def load_branding() -> dict[str, str]:
         return {"name": "ChordCraft", "tagline": "", "description": ""}
 
 
+def normalize_database_url(url: str) -> str:
+    """Use the psycopg 3 driver for PostgreSQL URLs as Supabase and most hosts give them."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url.removeprefix(prefix)
+    return url
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",
@@ -31,6 +39,9 @@ class Settings(BaseSettings):
     env: str = Field(default="development", alias="CHORDCRAFT_ENV")
     data_dir: Path = Field(default=Path("data"), alias="CHORDCRAFT_DATA_DIR")
     database_url: str | None = Field(default=None, alias="CHORDCRAFT_DATABASE_URL")
+    # Optional: a more privileged login used only by migrations (on Supabase, the table owner),
+    # while the running app uses a role that can only read and write rows.
+    migration_database_url: str | None = Field(default=None, alias="CHORDCRAFT_MIGRATION_DATABASE_URL")
     cors_origins: str = Field(
         default="http://localhost:5173,http://127.0.0.1:5173", alias="CHORDCRAFT_CORS_ORIGINS"
     )
@@ -67,8 +78,14 @@ class Settings(BaseSettings):
     @property
     def sqlalchemy_url(self) -> str:
         if self.database_url:
-            return self.database_url
+            return normalize_database_url(self.database_url)
         return f"sqlite:///{(self.resolved_data_dir / 'chordcraft.db').as_posix()}"
+
+    @property
+    def migration_url(self) -> str:
+        if self.migration_database_url:
+            return normalize_database_url(self.migration_database_url)
+        return self.sqlalchemy_url
 
     @property
     def cors_origin_list(self) -> list[str]:

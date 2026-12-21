@@ -17,7 +17,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import select
+from sqlalchemy import make_url, select
 
 from app.core.config import get_settings
 from app.db.models import User
@@ -29,14 +29,20 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 def alembic_config() -> Config:
     config = Config(str(BACKEND_DIR / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    config.set_main_option("sqlalchemy.url", get_settings().sqlalchemy_url)
+    # configparser treats % as interpolation; URL-encoded passwords contain it.
+    config.set_main_option("sqlalchemy.url", get_settings().migration_url.replace("%", "%%"))
     return config
+
+
+def safe_url(url: str) -> str:
+    """The database URL without its password, for messages and logs."""
+    return make_url(url).render_as_string(hide_password=True)
 
 
 def init_db() -> None:
     get_settings().ensure_dirs()
     command.upgrade(alembic_config(), "head")
-    print(f"Baza de date este la zi: {get_settings().sqlalchemy_url}")
+    print(f"Baza de date este la zi: {safe_url(get_settings().migration_url)}")
 
 
 def seed() -> None:

@@ -15,7 +15,7 @@ if config.config_file_name is not None and config.attributes.get("configure_logg
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 if not config.get_main_option("sqlalchemy.url"):
-    config.set_main_option("sqlalchemy.url", get_settings().sqlalchemy_url)
+    config.set_main_option("sqlalchemy.url", get_settings().migration_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 
