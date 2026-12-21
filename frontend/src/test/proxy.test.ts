@@ -52,6 +52,28 @@ describe("Pages proxy to the PC", () => {
     expect(fetcher.mock.calls[0]![1]!.body).toBe(request.body); // the same stream, passed through
   });
 
+  it("reads the upload only as fast as the PC takes it (never buffers it)", async () => {
+    let pulled = 0;
+    const source = new ReadableStream<Uint8Array>(
+      { pull: (c) => { pulled += 1; if (pulled > 80) c.close(); else c.enqueue(new Uint8Array(1024 * 1024)); } },
+      { highWaterMark: 0 },
+    );
+    const observed: number[] = [];
+    const slowPc = async (_input: Request | string | URL, init?: RequestInit) => {
+      const reader = (init!.body as ReadableStream<Uint8Array>).getReader();
+      for (let taken = 1; taken <= 5; taken += 1) {
+        await reader.read();
+        await new Promise((r) => setTimeout(r, 5));
+        observed.push(pulled - taken); // chunks read from the visitor but not yet taken by the PC
+      }
+      await reader.cancel();
+      return new Response("{}", { status: 202 });
+    };
+    const request = new Request("https://chordcraft.pages.dev/api/audio/analyze", { method: "POST", body: source, duplex: "half" } as RequestInit);
+    expect((await proxy(request, env, slowPc)).status).toBe(202);
+    expect(Math.max(...observed)).toBeLessThanOrEqual(1); // at most one 1 MB chunk ahead, not 80
+  });
+
   it("keeps every cookie of the answer separate and marks the answer uncacheable", async () => {
     const headers = new Headers({ "content-type": "application/json" });
     headers.append("set-cookie", "cc_session=s1; HttpOnly; Secure; SameSite=Lax; Path=/");

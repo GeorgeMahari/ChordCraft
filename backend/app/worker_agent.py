@@ -277,6 +277,14 @@ def main() -> int:
         agent.register()
     except Stop:
         return 0
+    except httpx.HTTPStatusError as exc:
+        hints = {
+            401: "tokenul workerului nu este acceptat (verifică CHORDCRAFT_WORKER_TOKEN și CHORDCRAFT_WORKER_TOKEN_HASHES).",
+            404: "API-ul nu recunoaște cererea: secretul de origine lipsește sau diferă (CHORDCRAFT_ORIGIN_SECRET), ori adresa nu este a ChordCraft.",
+        }
+        logger.error("Înregistrarea a eșuat (HTTP %s): %s", exc.response.status_code, hints.get(exc.response.status_code, "răspuns neașteptat de la API."))
+        client.close()
+        return 2
     slots = max(1, settings.analysis_workers)
     threads = [threading.Thread(target=agent.loop, name=f"slot-{i}", daemon=True) for i in range(slots)]
     for thread in threads:
