@@ -8,6 +8,7 @@ import { useSettings } from "../../stores/settings";
 import { ButtonLink, IconButton } from "../ui/Button";
 import { ToastViewport, toast } from "../ui/Toast";
 import { errorMessage } from "../../lib/api";
+import { ServerStatus } from "./ServerStatus";
 
 export function Logo() {
   return (
@@ -143,6 +144,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </nav>
         )}
       </header>
+      <ServerStatus />
       <main id="main" className="mx-auto w-full max-w-7xl flex-1 px-4 py-8">
         {children}
       </main>

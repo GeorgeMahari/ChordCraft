@@ -14,7 +14,8 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "types": ["vite/client", "vitest/globals", "@testing-library/jest-dom", "node"]
   },
-  "include": ["src", "vite.config.ts", "../branding.json"]
+  "include": ["src", "edge", "functions", "vite.config.ts", "../branding.json"]
 }

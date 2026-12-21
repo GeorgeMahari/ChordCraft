@@ -6,6 +6,8 @@
  * `X-CSRF-Token` header (double-submit CSRF protection).
  */
 
+import { useServer } from "../stores/server";
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -90,8 +92,10 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
       data = null;
     }
   }
+  const error = (data as { error?: { code: string; message: string; details: unknown } } | null)?.error;
+  // The proxy answers server_offline when the owner's PC is off; anything else means it is up.
+  useServer.getState().setOffline(error?.code === "server_offline");
   if (!response.ok) {
-    const error = (data as { error?: { code: string; message: string; details: unknown } } | null)?.error;
     throw new ApiError(response.status, error?.code ?? "http_error", error?.message ?? `Eroare ${response.status}`, error?.details ?? null);
   }
   return data as T;

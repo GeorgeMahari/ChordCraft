@@ -3,6 +3,10 @@
  * (`Messages` type) and register it in ./index.ts.
  */
 export const ro = {
+  server: {
+    offlineTitle: "Serverul ChordCraft este oprit momentan.",
+    offlineBody: "Cântecele, contul și analizele revin când serverul pornește din nou. Pagina verifică singură o dată la 30 de secunde.",
+  },
   common: {
     loading: "Se încarcă…",
     retry: "Încearcă din nou",
