@@ -5,7 +5,8 @@ import type { AnalysisJob } from "../../lib/types";
 import { Button } from "../ui/Button";
 import { toast } from "../ui/Toast";
 
-/** Real progress reported by the worker, with the option to stop it. */
+/** Real progress reported by the worker, with the option to stop it.
+ *  While the job waits, it shows its place in the queue and whether a worker is connected. */
 export function JobProgress({ job }: { job: AnalysisJob }) {
   const t = useT();
   const client = useQueryClient();
@@ -18,17 +19,21 @@ export function JobProgress({ job }: { job: AnalysisJob }) {
     onError: (err) => toast.error(errorMessage(err)),
   });
   const percent = Math.round(job.progress * 100);
+  const waiting = job.status === "queued";
   return (
     <div className="flex flex-col gap-3">
       <div className="flex justify-between text-sm">
-        <span aria-live="polite">{t.analysis.stages[job.stage] ?? job.stage}</span>
-        <span className="tabular-nums text-muted">{percent}%</span>
+        <span aria-live="polite">
+          {t.analysis.stages[job.stage] ?? job.stage}
+          {waiting && job.queue_position ? <span className="text-muted"> · {t.analysis.queuePosition(job.queue_position)}</span> : null}
+        </span>
+        {!waiting && <span className="tabular-nums text-muted">{percent}%</span>}
       </div>
       <div className="h-2 overflow-hidden rounded-full bg-surface-3" role="progressbar" aria-label={t.analysis.progress} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
         <div className="h-full w-full origin-left rounded-full bg-accent transition-transform duration-300" style={{ transform: `scaleX(${Math.max(0.02, job.progress)})` }} />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs text-muted">{t.analysis.progressHint}</p>
+        <p className="text-xs text-muted">{waiting && !job.worker_online ? t.analysis.waitingForWorker : t.analysis.progressHint}</p>
         <Button size="sm" variant="secondary" onClick={() => cancel.mutate()} loading={cancel.isPending}>
           {t.analysis.cancel}
         </Button>

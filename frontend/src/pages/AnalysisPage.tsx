@@ -120,7 +120,12 @@ export default function AnalysisPage() {
     queryKey: ["audio-job", jobId],
     queryFn: () => api<AnalysisJob>(`/api/audio/jobs/${jobId}`),
     enabled: !!jobId,
-    refetchInterval: (query) => (running(query.state.data) ? 1000 : false),
+    // While no worker is connected nothing changes quickly, so ask less often.
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!running(data)) return false;
+      return data?.status === "queued" && !data.worker_online ? 5000 : 1000;
+    },
     refetchOnWindowFocus: (query) => running(query.state.data),
   });
   const status = job.data?.status;
@@ -285,6 +290,8 @@ export default function AnalysisPage() {
               </details>
 
               {chosen && !chosen.available && <InlineAlert tone="danger">{chosen.unavailable_reason}</InlineAlert>}
+              {capabilities.data && !capabilities.data.worker_known && <InlineAlert tone="warning">{capabilities.data.separation.reason}</InlineAlert>}
+              {capabilities.data?.worker_known && !capabilities.data.worker_online && <InlineAlert tone="info">{t.analysis.workerOffline}</InlineAlert>}
               <Checkbox label={t.analysis.rights} checked={rights} onChange={setRights} />
               {upload.error && <InlineAlert tone="danger">{errorMessage(upload.error)}</InlineAlert>}
               <Button type="submit" disabled={!file || !rights || !chosen?.available || tooLarge} loading={upload.isPending}>

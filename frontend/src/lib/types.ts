@@ -295,6 +295,10 @@ export interface AnalysisCapabilities {
   lyrics_models: string[];
   languages: string[];
   extensions: string[];
+  /** A worker has reported at least once (analysis is configured). */
+  worker_known: boolean;
+  /** A worker is connected now; otherwise new analyses wait in the queue. */
+  worker_online: boolean;
 }
 
 export type ChordSource = "mix" | "instrumental";
@@ -353,6 +357,9 @@ export interface AnalysisJob {
   result: AnalysisResult | null;
   /** True when an earlier identical analysis was returned instead of starting a new one. */
   reused?: boolean;
+  /** 1 = next to be analysed; only while queued. */
+  queue_position?: number | null;
+  worker_online?: boolean;
 }
 
 export type AnalysisJobSummary = Pick<AnalysisJob, "id" | "status" | "stage" | "display_filename" | "created_at">;
@@ -371,6 +378,7 @@ export interface SystemInfo {
   environment: string;
   youtube_metadata_configured: boolean;
   analyzers: { name: string; kind: string; available: boolean; reason: string | null }[];
+  analysis_worker_online?: boolean;
   max_upload_mb: number;
   max_analysis_seconds: number;
   storage?: {

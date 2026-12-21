@@ -112,7 +112,7 @@ describe("AnalysisPage", () => {
   const base: MockRoute[] = [
     { path: "/api/health", body: {} },
     { path: "/api/audio/methods", body: [{ name: "lv_chordia", version: "1", kind: "model", description: "d", confidence_meaning: null, available: true, unavailable_reason: null, default: true, pipeline: true }] },
-    { path: "/api/audio/capabilities", body: { separation: { available: true, reason: null }, lyrics: { available: true, reason: null }, lyrics_models: ["small"], languages: ["ro", "en"], extensions: ["mp3", "wav"] } },
+    { path: "/api/audio/capabilities", body: { separation: { available: true, reason: null }, lyrics: { available: true, reason: null }, lyrics_models: ["small"], languages: ["ro", "en"], extensions: ["mp3", "wav"], worker_known: true, worker_online: true } },
     { path: "/api/system/info", body: { max_upload_mb: 80, max_analysis_seconds: 600 } },
     { path: "/api/audio/jobs", body: [] },
   ];
@@ -152,6 +152,31 @@ describe("AnalysisPage", () => {
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "40");
     const form = calls.find((c) => c.method === "POST")!.init.body as FormData;
     expect([form.get("language"), form.get("lyrics"), form.get("chord_source"), form.get("rights_confirmed")]).toEqual(["ro", "true", "mix", "true"]);
+  });
+
+  it("lets an upload wait in the queue while the analysis computer is off", async () => {
+    const offline = base.map((route) =>
+      route.path === "/api/audio/capabilities" ? { ...route, body: { ...(route.body as object), worker_online: false } } : route,
+    );
+    const queued = { ...job, status: "queued", stage: "queued", progress: 0, queue_position: 2, worker_online: false };
+    mockFetch([...offline, { path: "/api/audio/jobs/job-1", body: queued }]);
+    page("/analysis?job=job-1");
+    expect(await screen.findByText(/Poziția 2 în coadă/)).toBeInTheDocument();
+    expect(screen.getByText(/Analiza pornește singură când revine/)).toBeInTheDocument();
+    expect(screen.getByText(/Poți încărca înregistrarea: așteaptă în coadă/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pornește analiza" })).toBeInTheDocument();
+  });
+
+  it("explains that analysis is not configured before any worker connects", async () => {
+    const none = base.map((route) =>
+      route.path === "/api/audio/capabilities"
+        ? { ...route, body: { separation: { available: false, reason: "Niciun worker conectat." }, lyrics: { available: false, reason: "Niciun worker conectat." }, lyrics_models: [], languages: ["ro"], extensions: [], worker_known: false, worker_online: false } }
+        : route.path === "/api/audio/methods" ? { ...route, body: [] } : route,
+    );
+    mockFetch(none);
+    page("/analysis");
+    expect(await screen.findAllByText("Niciun worker conectat.")).not.toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Pornește analiza" })).toBeDisabled();
   });
 
   it("stops a running analysis", async () => {
