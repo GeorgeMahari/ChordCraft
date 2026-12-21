@@ -7,13 +7,15 @@ from pathlib import Path
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
-from app.audio.registry import ANALYZERS
+from app import __version__
+from app.api.deps import DbSession
+from app.audio import queue
 from app.core.config import get_settings, load_branding
 from app.core.errors import AppError
 from app.services.youtube import YouTubeApiError, YouTubeNotConfigured, fetch_oembed, fetch_video_metadata, parse_video_id, search_videos
 
 router = APIRouter(prefix="/api", tags=["system"])
-APP_VERSION = "0.1.0"
+APP_VERSION = __version__
 
 
 class VideoOut(BaseModel):
@@ -79,18 +81,20 @@ def _size(path: Path) -> int:
 
 
 @router.get("/system/info")
-def system_info() -> dict:
+def system_info(db: DbSession) -> dict:
     settings = get_settings()
-    analyzers = []
-    for name, analyzer in ANALYZERS.items():
-        ok, reason = analyzer.available()
-        analyzers.append({"name": name, "kind": analyzer.method.kind, "available": ok, "reason": reason})
+    report, worker_online = queue.known_capabilities(db)
+    analyzers = [
+        {"name": m["name"], "kind": m["kind"], "available": m["available"], "reason": m["unavailable_reason"]}
+        for m in (report or {}).get("methods", [])
+    ]
     info: dict = {
         "app": load_branding(),
         "version": APP_VERSION,
         "environment": settings.env,
         "youtube_metadata_configured": settings.youtube_configured,
         "analyzers": analyzers,
+        "analysis_worker_online": worker_online,
         "max_upload_mb": settings.max_upload_mb,
         "max_analysis_seconds": settings.max_analysis_seconds,
     }

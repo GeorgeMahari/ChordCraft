@@ -5,6 +5,9 @@
     python -m app.cli backup                  copy the SQLite database to data/backups/
     python -m app.cli reset-db --confirm RESET   delete ALL data and recreate an empty database
     python -m app.cli promote <username>      grant the moderator role
+    python -m app.cli worker-token <name>     make a token for an analysis worker
+    python -m app.cli migrate-to-postgres --check | --execute
+                                              copy the SQLite data to PostgreSQL (see the command's help)
 """
 
 from __future__ import annotations
@@ -39,10 +42,46 @@ def safe_url(url: str) -> str:
     return make_url(url).render_as_string(hide_password=True)
 
 
-def init_db() -> None:
+PENDING_EXIT_CODE = 3
+
+
+def pending_migrations() -> tuple[str | None, list[str]]:
+    """Current revision of the database and the revisions not yet applied (oldest first)."""
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine
+
+    config = alembic_config()
+    engine = create_engine(get_settings().migration_url)
+    try:
+        with engine.connect() as connection:
+            current = MigrationContext.configure(connection).get_current_revision()
+    finally:
+        engine.dispose()
+    script = ScriptDirectory.from_config(config)
+    pending = [r.revision for r in script.walk_revisions(current or "base", "heads") if r.revision != current]
+    return current, list(reversed(pending))
+
+
+def init_db(apply: bool = False) -> int:
+    """Create the database if it is new; update an existing one only with `apply`.
+
+    An existing database holds real data, so its schema is never changed implicitly (for
+    example by a launch script): pending migrations are listed and the command stops.
+    """
     get_settings().ensure_dirs()
+    current, pending = pending_migrations()
+    url = safe_url(get_settings().migration_url)
+    if not pending:
+        print(f"Baza de date este la zi ({current}): {url}")
+        return 0
+    if current is not None and not apply:
+        print(f"Baza de date {url} are migrări neaplicate: {', '.join(pending)} (acum: {current}).")
+        print("Fă o copie (python -m app.cli backup), apoi aplică-le cu: python -m app.cli init-db --apply")
+        return PENDING_EXIT_CODE
     command.upgrade(alembic_config(), "head")
-    print(f"Baza de date este la zi: {safe_url(get_settings().migration_url)}")
+    print(f"Baza de date este la zi: {url}")
+    return 0
 
 
 def seed() -> None:
@@ -124,13 +163,34 @@ def download_models(high_accuracy: bool) -> None:
     print(f"Modelele sunt în {root}")
 
 
-def main(argv: list[str] | None = None) -> None:
+def worker_token(name: str) -> None:
+    """Print a new worker token and the line to add to the API server's configuration.
+
+    Nothing is stored: the token goes only to the worker machine, its hash only to the API.
+    """
+    import hashlib
+    import re
+    import secrets
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+        raise SystemExit("Numele workerului: litere, cifre, - și _ (maximum 64).")
+    token = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    print("Pe calculatorul workerului (variabilă de mediu, nu într-un fișier din proiect):")
+    print(f"  CHORDCRAFT_WORKER_TOKEN={token}")
+    print("Pe serverul API (adaugă la lista separată prin virgule):")
+    print(f"  CHORDCRAFT_WORKER_TOKEN_HASHES={name}:{digest}")
+    print("Tokenul nu este salvat nicăieri; dacă îl pierzi, generează altul.")
+
+
+def main(argv: list[str] | None = None) -> int | None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles default to cp1252
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("init-db")
+    init = sub.add_parser("init-db")
+    init.add_argument("--apply", action="store_true", help="apply pending migrations to an existing database")
     sub.add_parser("seed")
     sub.add_parser("backup")
     reset = sub.add_parser("reset-db")
@@ -139,9 +199,14 @@ def main(argv: list[str] | None = None) -> None:
     prom.add_argument("username")
     models = sub.add_parser("download-models")
     models.add_argument("--high-accuracy", action="store_true", help="also fetch the larger Whisper model (about 1.6 GB)")
+    token = sub.add_parser("worker-token")
+    token.add_argument("name")
+    from app.dbtools.migrate_to_postgres import add_arguments as add_migration_arguments
+
+    add_migration_arguments(sub.add_parser("migrate-to-postgres", help="copy SQLite data to PostgreSQL"))
     args = parser.parse_args(argv)
     if args.cmd == "init-db":
-        init_db()
+        return init_db(args.apply)
     elif args.cmd == "seed":
         seed()
     elif args.cmd == "backup":
@@ -152,6 +217,12 @@ def main(argv: list[str] | None = None) -> None:
         promote(args.username)
     elif args.cmd == "download-models":
         download_models(args.high_accuracy)
+    elif args.cmd == "worker-token":
+        worker_token(args.name)
+    elif args.cmd == "migrate-to-postgres":
+        from app.dbtools.migrate_to_postgres import run as run_migration
+
+        return run_migration(args)
 
 
 if __name__ == "__main__":

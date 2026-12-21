@@ -73,7 +73,9 @@ class CSRFMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         cookie = request.cookies.get(CSRF_COOKIE)
-        if request.method in UNSAFE_METHODS and request.url.path.startswith("/api/"):
+        # Workers authenticate with a bearer token, never with cookies, so CSRF cannot apply.
+        is_worker = request.url.path.startswith("/api/worker/")
+        if request.method in UNSAFE_METHODS and request.url.path.startswith("/api/") and not is_worker:
             header = request.headers.get(CSRF_HEADER)
             if not cookie or not header or not hmac.compare_digest(cookie, header):
                 return JSONResponse(
@@ -81,7 +83,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
                     status_code=403,
                 )
         response = await call_next(request)
-        if not cookie:
+        if not cookie and not is_worker:
             settings = get_settings()
             response.set_cookie(
                 CSRF_COOKIE,
@@ -101,8 +103,13 @@ class BodySizeLimitMiddleware(BaseHTTPMiddleware):
         settings = get_settings()
         length = request.headers.get("content-length")
         if length and length.isdigit():
-            is_upload = request.url.path == "/api/audio/analyze"
-            limit = (settings.max_upload_mb * 1024 * 1024 + 64 * 1024) if is_upload else settings.max_json_body_kb * 1024
+            path = request.url.path
+            if path == "/api/audio/analyze":
+                limit = settings.max_upload_mb * 1024 * 1024 + 64 * 1024
+            elif path.startswith("/api/worker/") and path.endswith("/complete"):
+                limit = settings.max_worker_result_mb * 1024 * 1024
+            else:
+                limit = settings.max_json_body_kb * 1024
             if int(length) > limit:
                 return JSONResponse(
                     {"error": {"code": "payload_too_large", "message": "Cererea este prea mare.", "details": None}},

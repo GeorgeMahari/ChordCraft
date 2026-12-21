@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
@@ -12,24 +13,40 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api.routes import arrangements, audio, auth, chords, community, songs, system
-from app.audio import jobs
+from app.api.routes import arrangements, audio, auth, chords, community, songs, system, worker
+from app.audio import queue
 from app.core.config import PROJECT_ROOT, get_settings, load_branding
 from app.core.errors import register_error_handlers
 from app.core.security import BodySizeLimitMiddleware, CSRFMiddleware
+from app.db.session import session_factory
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 
 
+UPKEEP_SECONDS = 30
+logger = logging.getLogger("chordcraft")
+
+
+def _upkeep(stop: threading.Event) -> None:
+    """Requeue jobs of vanished workers, expire old ones, drop expired sessions (audio/queue.py)."""
+    while not stop.wait(UPKEEP_SECONDS):
+        try:
+            with session_factory()() as db:
+                queue.reap(db)
+        except Exception:  # the database may be briefly unreachable; try again next time
+            logger.exception("Queue upkeep failed")
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    settings = get_settings()
-    settings.ensure_dirs()
-    # Only disposable temporary audio is removed at startup — never user data.
-    jobs.cleanup_stale(settings.tmp_dir)
+    get_settings().ensure_dirs()
+    # The analysis queue survives restarts: nothing is reset here.
+    stop = threading.Event()
+    thread = threading.Thread(target=_upkeep, args=(stop,), name="queue-upkeep", daemon=True)
+    thread.start()
     yield
-    jobs.shutdown()
+    stop.set()
 
 
 def create_app(*, run_lifespan: bool = True) -> FastAPI:
@@ -55,7 +72,7 @@ def create_app(*, run_lifespan: bool = True) -> FastAPI:
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
             allow_headers=["Content-Type", "X-CSRF-Token"],
         )
-    for module in (auth, songs, arrangements, chords, community, audio, system):
+    for module in (auth, songs, arrangements, chords, community, audio, system, worker):
         app.include_router(module.router)
 
     @app.get("/api/health", tags=["system"])

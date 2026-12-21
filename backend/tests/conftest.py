@@ -1,6 +1,8 @@
-"""Test fixtures: every test gets a fresh temporary SQLite database and data directory.
+"""Test fixtures: every test gets a fresh empty database and a temporary data directory.
 
-Tests never touch the real database in data/.
+Tests never touch the real database in data/. By default each test gets its own SQLite file;
+with CHORDCRAFT_TEST_DATABASE_URL set to a disposable PostgreSQL database, the same tests run
+on PostgreSQL (all its tables are dropped and recreated for every test).
 """
 
 from __future__ import annotations
@@ -15,11 +17,12 @@ os.environ["CHORDCRAFT_DATA_DIR"] = str(_TMP_ROOT / "data")
 os.environ["CHORDCRAFT_DATABASE_URL"] = f"sqlite:///{(_TMP_ROOT / 'unused.db').as_posix()}"
 os.environ["YOUTUBE_API_KEY"] = ""
 os.environ["CHORDCRAFT_ENV"] = "test"
+TEST_DATABASE_URL = os.environ.get("CHORDCRAFT_TEST_DATABASE_URL")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.core.config import get_settings  # noqa: E402
+from app.core.config import get_settings, normalize_database_url  # noqa: E402
 from app.core.ratelimit import limiter  # noqa: E402
 from app.core.security import CSRF_COOKIE  # noqa: E402
 from app.db.models import Base  # noqa: E402
@@ -54,9 +57,22 @@ def no_youtube_network(monkeypatch):  # type: ignore[no-untyped-def]
     monkeypatch.setattr(system, "fetch_oembed", offline)
 
 
+@pytest.fixture(autouse=True)
+def empty_audio_store():  # type: ignore[no-untyped-def]
+    """Uploaded audio left by one test must not be seen by the next."""
+    import shutil
+
+    shutil.rmtree(get_settings().audio_store_dir, ignore_errors=True)
+    yield
+
+
 @pytest.fixture()
 def db_engine(tmp_path: Path):  # type: ignore[no-untyped-def]
-    engine = build_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+    if TEST_DATABASE_URL:
+        engine = build_engine(normalize_database_url(TEST_DATABASE_URL))
+        Base.metadata.drop_all(engine)
+    else:
+        engine = build_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
     Base.metadata.create_all(engine)
     configure_engine(engine)
     yield engine
@@ -101,6 +117,34 @@ def make_client(app):  # type: ignore[no-untyped-def]
     yield factory
     for c in clients:
         c.close()
+
+
+WORKER_TOKEN = "test-worker-token"
+
+
+@pytest.fixture()
+def worker_tokens(monkeypatch):  # type: ignore[no-untyped-def]
+    """Two configured analysis workers, "pc" and "server"."""
+    import hashlib
+
+    hashes = ",".join(f"{name}:{hashlib.sha256(f'{WORKER_TOKEN}-{name}'.encode()).hexdigest()}" for name in ("pc", "server"))
+    monkeypatch.setattr(get_settings(), "worker_token_hashes", hashes)
+
+
+def make_worker_client(app, name: str = "pc") -> ApiClient:  # type: ignore[no-untyped-def]
+    return ApiClient(app, headers={"Authorization": f"Bearer {WORKER_TOKEN}-{name}"})
+
+
+@pytest.fixture()
+def agent(app, worker_tokens):  # type: ignore[no-untyped-def]
+    """A registered analysis worker that processes jobs when told to (agent.process_one())."""
+    from app.worker_agent import Agent
+
+    with make_worker_client(app) as worker_client:
+        worker = Agent(worker_client, poll_seconds=0.05)
+        worker.register()
+        yield worker
+        worker.stop()
 
 
 def register(client: ApiClient, username: str = "ana", password: str = "parola123") -> dict:

@@ -49,6 +49,21 @@ class Settings(BaseSettings):
     session_hours: int = Field(default=336, alias="CHORDCRAFT_SESSION_HOURS")
     max_upload_mb: int = Field(default=80, alias="CHORDCRAFT_MAX_UPLOAD_MB")
     max_analysis_seconds: int = Field(default=600, alias="CHORDCRAFT_MAX_ANALYSIS_SECONDS")
+    # --- Analysis queue (API server side)
+    # Workers authenticate with a bearer token; only its SHA-256 hash is configured here, as
+    # comma-separated name:hash pairs (python -m app.cli worker-token NAME makes one).
+    worker_token_hashes: str = Field(default="", alias="CHORDCRAFT_WORKER_TOKEN_HASHES")
+    # Where uploaded audio waits for a worker. Must survive restarts of the API server.
+    audio_store_dir_override: Path | None = Field(default=None, alias="CHORDCRAFT_AUDIO_STORE_DIR")
+    job_lease_seconds: int = Field(default=90, alias="CHORDCRAFT_JOB_LEASE_SECONDS")
+    job_max_attempts: int = Field(default=3, alias="CHORDCRAFT_JOB_MAX_ATTEMPTS")
+    queue_ttl_hours: int = Field(default=168, alias="CHORDCRAFT_QUEUE_TTL_HOURS")
+    max_pending_jobs_per_user: int = Field(default=3, alias="CHORDCRAFT_MAX_PENDING_JOBS_PER_USER")
+    worker_online_seconds: int = Field(default=45, alias="CHORDCRAFT_WORKER_ONLINE_SECONDS")
+    max_worker_result_mb: int = Field(default=16, alias="CHORDCRAFT_MAX_WORKER_RESULT_MB")
+    # --- Analysis worker (machine that runs the models)
+    worker_api_url: str = Field(default="http://127.0.0.1:8000", alias="CHORDCRAFT_API_URL")
+    worker_token: str | None = Field(default=None, alias="CHORDCRAFT_WORKER_TOKEN")
     analysis_workers: int = Field(default=1, alias="CHORDCRAFT_ANALYSIS_WORKERS")
     models_dir_override: Path | None = Field(default=None, alias="CHORDCRAFT_MODELS_DIR")
     youtube_api_key: str | None = Field(default=None, alias="YOUTUBE_API_KEY")
@@ -70,6 +85,24 @@ class Settings(BaseSettings):
     def models_dir(self) -> Path:
         """Downloaded pretrained models. Safe to delete; they are fetched again when needed."""
         return self.models_dir_override or self.resolved_data_dir / "models"
+
+    @property
+    def audio_store_dir(self) -> Path:
+        """Uploaded audio waiting for (or being processed by) a worker. Never served publicly."""
+        path = self.audio_store_dir_override
+        if path is None:
+            return self.resolved_data_dir / "queue"
+        return (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
+
+    @property
+    def worker_tokens(self) -> dict[str, str]:
+        """Configured worker token hashes: {sha256 hex: worker name}."""
+        result = {}
+        for item in self.worker_token_hashes.split(","):
+            name, _, digest = item.strip().partition(":")
+            if name and len(digest) == 64:
+                result[digest.lower()] = name
+        return result
 
     @property
     def backup_dir(self) -> Path:
@@ -100,7 +133,7 @@ class Settings(BaseSettings):
         return bool(self.youtube_api_key and self.youtube_api_key.strip())
 
     def ensure_dirs(self) -> None:
-        for directory in (self.resolved_data_dir, self.tmp_dir, self.backup_dir):
+        for directory in (self.resolved_data_dir, self.tmp_dir, self.audio_store_dir, self.backup_dir):
             directory.mkdir(parents=True, exist_ok=True)
 
 

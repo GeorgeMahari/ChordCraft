@@ -1,10 +1,17 @@
-"""Authorized audio upload and background chord analysis."""
+"""Authorized audio upload and queued chord analysis.
+
+The API server only queues analyses: separate analysis workers run them (see audio/queue.py
+and api/routes/worker.py). What can be analysed comes from the workers' reports, so this
+server needs neither the audio libraries nor the models. Uploads are accepted while every
+worker is offline; they wait in the queue until one returns.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import shutil
+import uuid
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any, Literal
 
@@ -13,14 +20,12 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession
-from app.audio import jobs
-from app.audio.lyrics import WhisperTranscriber
+from app.audio import queue
 from app.audio.pipeline import PipelineOptions
-from app.audio.registry import ANALYZERS, RECOGNIZERS, default_method
-from app.audio.separation import DemucsSeparator
+from app.audio.store import get_store
 from app.audio.sync import build_sheet
 from app.audio.types import EstimatedChord, LyricLine, LyricWord
-from app.audio.validation import accepted_extensions, safe_display_name, validate_upload
+from app.audio.validation import safe_display_name, validate_upload
 from app.core.config import get_settings
 from app.core.errors import AppError, bad_request, not_found
 from app.core.ratelimit import limiter
@@ -59,6 +64,10 @@ class CapabilitiesOut(BaseModel):
     lyrics_models: list[str]
     languages: list[str]
     extensions: list[str]
+    # Whether a worker has ever reported (analysis configured at all) and whether one is
+    # connected now (otherwise new analyses wait in the queue).
+    worker_known: bool
+    worker_online: bool
 
 
 class JobOut(BaseModel):
@@ -73,6 +82,8 @@ class JobOut(BaseModel):
     finished_at: datetime | None
     result: dict[str, Any] | None
     reused: bool = False
+    queue_position: int | None = None  # 1 = next to be analysed; only while queued
+    worker_online: bool = False
 
 
 class JobSummaryOut(BaseModel):
@@ -122,7 +133,8 @@ class SheetResponse(BaseModel):
     view: SheetView
 
 
-def _job_out(job: AnalysisJob, reused: bool = False) -> JobOut:
+def _job_out(db: DbSession, job: AnalysisJob, reused: bool = False) -> JobOut:
+    _, online = queue.known_capabilities(db)
     return JobOut(
         id=job.id,
         status=job.status,
@@ -135,6 +147,8 @@ def _job_out(job: AnalysisJob, reused: bool = False) -> JobOut:
         finished_at=job.finished_at,
         result=json.loads(job.result_json) if job.result_json else None,
         reused=reused,
+        queue_position=queue.queue_position(db, job),
+        worker_online=online,
     )
 
 
@@ -146,32 +160,36 @@ def _own_job(db: DbSession, job_id: str, user: CurrentUser) -> AnalysisJob:
     return job
 
 
+NO_WORKER = "Analiza audio nu este configurată: niciun worker de analiză nu s-a conectat încă la server."
+
+
+def _reported_methods(db: DbSession) -> list[MethodOut]:
+    capabilities, _ = queue.known_capabilities(db)
+    return [MethodOut.model_validate(m) for m in (capabilities or {}).get("methods", [])]
+
+
 @router.get("/methods", response_model=list[MethodOut])
-def methods() -> list[MethodOut]:
-    default = default_method()
-    result = []
-    for name, analyzer in ANALYZERS.items():
-        ok, reason = analyzer.available()
-        m = analyzer.method
-        result.append(
-            MethodOut(
-                name=name, version=m.version, kind=m.kind, description=m.description, confidence_meaning=m.confidence_meaning,
-                available=ok, unavailable_reason=reason, default=name == default, pipeline=name in RECOGNIZERS,
-            )
-        )
-    return result
+def methods(db: DbSession) -> list[MethodOut]:
+    """Analysis methods, as the analysis workers reported them."""
+    return _reported_methods(db)
 
 
 @router.get("/capabilities", response_model=CapabilitiesOut)
-def capabilities() -> CapabilitiesOut:
-    """Which pipeline stages are installed on this server."""
-    separation, lyrics = DemucsSeparator().available(), WhisperTranscriber().available()
+def capabilities(db: DbSession) -> CapabilitiesOut:
+    """Which pipeline stages the analysis workers have installed."""
+    report, online = queue.known_capabilities(db)
+    if report is None:
+        missing = StageOut(available=False, reason=NO_WORKER)
+        return CapabilitiesOut(separation=missing, lyrics=missing, lyrics_models=[], languages=list(LANGUAGES), extensions=[],
+                               worker_known=False, worker_online=False)
     return CapabilitiesOut(
-        separation=StageOut(available=separation[0], reason=separation[1]),
-        lyrics=StageOut(available=lyrics[0], reason=lyrics[1]),
-        lyrics_models=list(WhisperTranscriber.MODELS),
+        separation=StageOut.model_validate(report.get("separation") or {"available": False, "reason": None}),
+        lyrics=StageOut.model_validate(report.get("lyrics") or {"available": False, "reason": None}),
+        lyrics_models=report.get("lyrics_models", []),
         languages=list(LANGUAGES),
-        extensions=accepted_extensions(),
+        extensions=report.get("extensions", []),
+        worker_known=True,
+        worker_online=online,
     )
 
 
@@ -191,38 +209,41 @@ async def analyze(
     compare: bool = Form(False),
     force: bool = Form(False),
 ) -> JobOut:
-    """Upload an audio file you have the right to process; analysis runs in the background.
+    """Upload an audio file you have the right to process; it is analysed in the background.
 
-    The file is stored under a random name in the private temporary directory and deleted as
-    soon as the analysis ends. It is never served or shared. If you already analysed the same
-    recording with the same options, that analysis is returned (status 200) unless `force`.
+    The file is kept under a random name in the server's private audio store until an
+    analysis worker has processed it, then deleted. It is never served to anyone but the
+    worker. If you already analysed the same recording with the same options, that analysis
+    is returned (status 200) unless `force`.
     """
     if not rights_confirmed:
         raise bad_request("rights_not_confirmed", "Confirmă că ai dreptul să încarci și să procesezi această înregistrare.")
     limiter.check(f"audio:{user.id}", 10, 3600)
     if language and language not in LANGUAGES:
         raise bad_request("unknown_language", "Limbă necunoscută.")
-    analyzer_name = method or default_method()
-    analyzer = ANALYZERS.get(analyzer_name)
-    if analyzer is None:
+    reported = {m.name: m for m in _reported_methods(db)}
+    if not reported:
+        raise AppError(503, "analyzer_unavailable", NO_WORKER)
+    analyzer_name = method or next((m.name for m in reported.values() if m.default), None) or next(iter(reported))
+    chosen = reported.get(analyzer_name)
+    if chosen is None:
         raise bad_request("unknown_method", "Metodă de analiză necunoscută.")
-    ok, reason = analyzer.available()
-    if not ok:
-        raise AppError(503, "analyzer_unavailable", reason or "Analiza audio nu este disponibilă.")
+    if not chosen.available:
+        raise AppError(503, "analyzer_unavailable", chosen.unavailable_reason or "Analiza audio nu este disponibilă.")
     options = PipelineOptions(
         separate=separate, lyrics=lyrics, lyrics_model=lyrics_model, language=language or None, chord_source=chord_source, compare=compare
     )
 
     settings = get_settings()
-    settings.ensure_dirs()
     head = await file.read(64)
     try:
         detected = validate_upload(file.filename or "", head)
     except ValueError as exc:
         raise AppError(415, "unsupported_audio", str(exc)) from exc
 
-    folder = jobs.new_folder()
-    path = folder / f"source.{detected}"
+    store = get_store()
+    audio_key = store.new_key(detected)
+    path = store.path_for_writing(audio_key)
     limit = settings.max_upload_mb * 1024 * 1024
     size = len(head)
     digest = hashlib.sha256(head)
@@ -235,41 +256,45 @@ async def analyze(
                     raise AppError(413, "payload_too_large", f"Fișierul depășește limita de {settings.max_upload_mb} MB.")
                 digest.update(chunk)
                 out.write(chunk)
-        key = jobs.cache_key(digest.hexdigest(), analyzer_name, options, settings.max_analysis_seconds)
-        existing = None if force else jobs.find_reusable(db, user.id, key)
+        key = queue.cache_key(digest.hexdigest(), analyzer_name, options, settings.max_analysis_seconds)
+        existing = None if force else queue.find_reusable(db, user.id, key)
         if existing is not None:
-            shutil.rmtree(folder, ignore_errors=True)
+            store.delete(audio_key)
             response.status_code = 200
-            return _job_out(existing, reused=True)
+            return _job_out(db, existing, reused=True)
+        if queue.pending_count(db, user.id) >= settings.max_pending_jobs_per_user:
+            raise AppError(
+                429, "too_many_pending",
+                f"Ai deja {settings.max_pending_jobs_per_user} analize în așteptare. Așteaptă să se termine sau anulează una.",
+            )
         job = AnalysisJob(
-            id=jobs.new_job_id(),
+            id=str(uuid.uuid4()),
             user_id=user.id,
             display_filename=safe_display_name(file.filename or "audio"),
             method=analyzer_name,
+            cache_key=key,
+            audio_key=audio_key,
+            options_json=json.dumps({"options": asdict(options), "max_seconds": settings.max_analysis_seconds}),
         )
         db.add(job)
         db.commit()
     except BaseException:
-        shutil.rmtree(folder, ignore_errors=True)
+        store.delete(audio_key)
         raise
-    jobs.submit(job.id, user.id, path, analyzer_name, options, key)
-    return _job_out(job)
+    return _job_out(db, job)
 
 
 @router.get("/jobs/{job_id}", response_model=JobOut)
 def get_job(job_id: str, db: DbSession, user: CurrentUser) -> JobOut:
-    return _job_out(_own_job(db, job_id, user))
+    return _job_out(db, _own_job(db, job_id, user))
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=JobOut)
 def cancel_job(job_id: str, db: DbSession, user: CurrentUser) -> JobOut:
-    """Stop a queued or running analysis. Its temporary files are deleted."""
+    """Stop a queued or running analysis. Its audio is deleted; a worker running it stops."""
     job = _own_job(db, job_id, user)
-    if job.status in ("queued", "processing") and jobs.cancel(job.id):
-        # Report it right away; the supervisor thread writes the same state when the process ends.
-        job.status, job.stage, job.error = "failed", jobs.CANCELLED, jobs.CANCELLED_MESSAGE
-        db.commit()
-    return _job_out(job)
+    queue.cancel(db, job)
+    return _job_out(db, job)
 
 
 @router.get("/jobs", response_model=list[JobSummaryOut])

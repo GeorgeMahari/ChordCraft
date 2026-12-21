@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from app.audio import ingest, jobs, keys, pipeline, rhythm, sync
+from app.audio import ingest, keys, pipeline, rhythm, runner, sync
 from app.audio.chords_lv import chord_label
 from app.audio.lyrics import drop_loops, split_lines
 from app.audio.pipeline import PipelineOptions
@@ -287,15 +287,6 @@ def upload(client, **data):  # type: ignore[no-untyped-def]
     )
 
 
-def wait(client, job_id: str) -> dict:  # type: ignore[no-untyped-def]
-    for _ in range(600):
-        job = client.get(f"/api/audio/jobs/{job_id}").json()
-        if job["status"] in ("done", "failed") and job_id not in jobs._active:
-            return job
-        time.sleep(0.1)
-    raise AssertionError("job did not finish")
-
-
 class TestJobs:
     @pytest.fixture()
     def slow_worker(self, monkeypatch):  # type: ignore[no-untyped-def]
@@ -306,47 +297,55 @@ class TestJobs:
         def popen(command, **kwargs):  # type: ignore[no-untyped-def]
             return original([sys.executable, "-c", script] if "app.audio.worker" in command else command, **kwargs)
 
-        monkeypatch.setattr(jobs.subprocess, "Popen", popen)
+        monkeypatch.setattr(runner.subprocess, "Popen", popen)
 
-    def test_cancel_stops_the_process_and_deletes_the_audio(self, make_client, slow_worker) -> None:  # type: ignore[no-untyped-def]
+    def test_cancel_stops_the_process_and_deletes_the_audio(self, make_client, agent, slow_worker, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        import threading
+
+        from app import worker_agent
         from app.core.config import get_settings
 
+        monkeypatch.setattr(worker_agent, "CHECK_SECONDS", 0.3)
         client, other = make_client(), make_client()
         register(client, "ana")
         register(other, "ion")
         job_id = upload(client).json()["id"]
-        for _ in range(100):
+        thread = threading.Thread(target=agent.process_one)
+        thread.start()
+        for _ in range(200):
             if client.get(f"/api/audio/jobs/{job_id}").json()["stage"] == "chords":
                 break
-            time.sleep(0.1)
-        process = jobs._active[job_id].process
+            time.sleep(0.05)
+        process = next(iter(agent._running)).process
         assert other.post(f"/api/audio/jobs/{job_id}/cancel").status_code == 404
         assert upload(client).json()["id"] == job_id  # the same analysis is not started twice
-        assert client.post(f"/api/audio/jobs/{job_id}/cancel").json()["stage"] == "cancelled"
-        job = wait(client, job_id)
-        assert (job["status"], job["stage"]) == ("failed", "cancelled") and process.poll() is not None
-        assert list(get_settings().tmp_dir.glob("*")) == []
+        job = client.post(f"/api/audio/jobs/{job_id}/cancel").json()
+        assert (job["status"], job["stage"]) == ("failed", "cancelled")  # at once, for the user
+        thread.join(20)  # the worker learns it at its next progress report and stops
+        assert not thread.is_alive() and process.poll() is not None
+        assert list(get_settings().tmp_dir.glob("*")) == [] and list(get_settings().audio_store_dir.glob("*")) == []
 
-    def test_finished_analysis_is_reused_by_its_owner_only(self, make_client) -> None:  # type: ignore[no-untyped-def]
+    def test_finished_analysis_is_reused_by_its_owner_only(self, make_client, agent) -> None:  # type: ignore[no-untyped-def]
         client, other = make_client(), make_client()
         register(client, "ana")
         register(other, "ion")
         first = upload(client).json()
-        assert wait(client, first["id"])["status"] == "done"
+        assert agent.process_one()
+        assert client.get(f"/api/audio/jobs/{first['id']}").json()["status"] == "done"
         again = upload(client)
         assert again.status_code == 200 and again.json()["id"] == first["id"] and again.json()["reused"]
         for response in (upload(client, force="true"), upload(other), upload(client, lyrics="false")):
             assert response.status_code == 202 and response.json()["id"] != first["id"]
-            wait(client if response.request.headers.get("cookie") == again.request.headers.get("cookie") else other, response.json()["id"])
+            assert agent.process_one()
 
-    def test_options_are_validated(self, client) -> None:  # type: ignore[no-untyped-def]
+    def test_options_are_validated(self, client, agent) -> None:  # type: ignore[no-untyped-def]
         register(client)
         assert upload(client, language="xx").status_code == 400
         assert upload(client, lyrics_model="../../evil").status_code == 422
         assert upload(client, chord_source="other").status_code == 422
 
     def test_folder_outside_tmp_is_never_removed(self, tmp_path: Path) -> None:
-        jobs._remove_folder(tmp_path)
+        runner.remove_folder(tmp_path)
         assert tmp_path.exists()
 
 

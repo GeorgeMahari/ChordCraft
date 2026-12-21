@@ -85,15 +85,7 @@ class TestBaselineInference:
 
 
 class TestAudioApi:
-    def _wait(self, client, job_id: str) -> dict:  # type: ignore[no-untyped-def]
-        for _ in range(300):
-            job = client.get(f"/api/audio/jobs/{job_id}").json()
-            if job["status"] in ("done", "failed"):
-                return job
-            time.sleep(0.1)
-        raise AssertionError("job did not finish")
-
-    def test_upload_requires_rights_and_valid_file(self, client) -> None:  # type: ignore[no-untyped-def]
+    def test_upload_requires_rights_and_valid_file(self, client, agent) -> None:  # type: ignore[no-untyped-def]
         register(client)
         files = {"file": ("x.wav", synth_progression(0.5), "audio/wav")}
         assert client.post("/api/audio/analyze", files=files, data={"rights_confirmed": "false"}).status_code == 400
@@ -102,7 +94,7 @@ class TestAudioApi:
         traversal = client.post("/api/audio/analyze", files={"file": ("../../evil.exe", b"MZ", "audio/wav")}, data={"rights_confirmed": "true", "method": "chroma_template_hmm"})
         assert traversal.status_code == 415
 
-    def test_full_analysis_job_and_save_as_draft(self, make_client) -> None:  # type: ignore[no-untyped-def]
+    def test_full_analysis_job_and_save_as_draft(self, make_client, agent) -> None:  # type: ignore[no-untyped-def]
         from app.core.config import get_settings
 
         client, other = make_client(), make_client()
@@ -110,10 +102,12 @@ class TestAudioApi:
         register(other, "ion")
         response = client.post("/api/audio/analyze", files={"file": ("melodie.wav", synth_progression(), "audio/wav")}, data={"rights_confirmed": "true", "method": "chroma_template_hmm"})
         assert response.status_code == 202, response.text
-        job = self._wait(client, response.json()["id"])
+        assert agent.process_one()
+        job = client.get(f"/api/audio/jobs/{response.json()['id']}").json()
         assert job["status"] == "done", job
         assert other.get(f"/api/audio/jobs/{job['id']}").status_code == 404  # private
-        assert list(get_settings().tmp_dir.glob("*")) == []  # temp audio deleted
+        assert list(get_settings().tmp_dir.glob("*")) == []  # the worker's temporary audio is deleted
+        assert list(get_settings().audio_store_dir.glob("*")) == []  # and so is the uploaded file
         events = [e for e in job["result"]["events"] if e["chord"] != "N"]
         payload_events = [{"chord_name": e["chord"], "start_time_seconds": e["start"], "duration_seconds": round(e["end"] - e["start"], 3)} for e in events]
         payload_events[0]["chord_name"] = "Cmaj7"  # user correction
