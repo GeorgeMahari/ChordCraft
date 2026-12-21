@@ -12,7 +12,8 @@ FastAPI backend, which checks sessions and permissions itself. So:
 - migrations run as the table owner (`postgres` on Supabase), a separate login used only at
   deployment.
 
-`SECURE_TABLES_SQL` is idempotent. Alembic runs it after every migration on PostgreSQL, so
+`SECURE_TABLES_SQL` is idempotent and contains no `%` (Alembic's offline SQL output would
+double it inside format() strings). Alembic runs it after every migration on PostgreSQL, so
 tables added by future migrations are covered automatically. The role itself, with its
 password, is created by hand once (db/supabase/01_setup.sql): passwords never go in files.
 """
@@ -31,26 +32,24 @@ DECLARE
     has_app_role boolean := EXISTS (SELECT 1 FROM pg_roles WHERE rolname = app_role);
 BEGIN
     IF has_app_role THEN
-        EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', app_role);
+        EXECUTE 'GRANT USAGE ON SCHEMA public TO ' || quote_ident(app_role);
     END IF;
 
     FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
-        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t.tablename);
+        EXECUTE 'ALTER TABLE public.' || quote_ident(t.tablename) || ' ENABLE ROW LEVEL SECURITY';
         FOREACH api_role IN ARRAY ARRAY['anon', 'authenticated'] LOOP
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = api_role) THEN
-                EXECUTE format('REVOKE ALL ON TABLE public.%I FROM %I', t.tablename, api_role);
+                EXECUTE 'REVOKE ALL ON TABLE public.' || quote_ident(t.tablename) || ' FROM ' || quote_ident(api_role);
             END IF;
         END LOOP;
         IF has_app_role AND t.tablename <> 'alembic_version' THEN
-            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO %I', t.tablename, app_role);
+            EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.' || quote_ident(t.tablename) || ' TO ' || quote_ident(app_role);
             IF NOT EXISTS (
                 SELECT 1 FROM pg_policies
                 WHERE schemaname = 'public' AND tablename = t.tablename AND policyname = 'chordcraft_app_rows'
             ) THEN
-                EXECUTE format(
-                    'CREATE POLICY chordcraft_app_rows ON public.%I FOR ALL TO %I USING (true) WITH CHECK (true)',
-                    t.tablename, app_role
-                );
+                EXECUTE 'CREATE POLICY chordcraft_app_rows ON public.' || quote_ident(t.tablename)
+                    || ' FOR ALL TO ' || quote_ident(app_role) || ' USING (true) WITH CHECK (true)';
             END IF;
         END IF;
     END LOOP;
@@ -58,13 +57,13 @@ BEGIN
     FOR s IN SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' LOOP
         FOREACH api_role IN ARRAY ARRAY['anon', 'authenticated'] LOOP
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = api_role) THEN
-                EXECUTE format('REVOKE ALL ON SEQUENCE public.%I FROM %I', s.sequencename, api_role);
+                EXECUTE 'REVOKE ALL ON SEQUENCE public.' || quote_ident(s.sequencename) || ' FROM ' || quote_ident(api_role);
             END IF;
         END LOOP;
         IF has_app_role THEN
-            EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE public.%I TO %I', s.sequencename, app_role);
+            EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE public.' || quote_ident(s.sequencename) || ' TO ' || quote_ident(app_role);
         END IF;
     END LOOP;
 END
-$$;
+$$
 """
