@@ -153,18 +153,20 @@ Upload a recording you have the right to process (MP3, WAV, FLAC, M4A, OGG and o
 
 Architecture, measured accuracy, limitations and licences: [`docs/AUDIO_ENGINE.md`](docs/AUDIO_ENGINE.md).
 
+Analyses run on a separate **analysis worker** (`python -m app.worker_agent`), not in the API. Uploads wait in a queue that survives restarts, and a worker that disappears has its job requeued. `scripts/dev.ps1` starts a local worker automatically. Public deployment plan (Supabase, hosting, costs, security): [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+
 **YouTube and audio:** ChordCraft never downloads or extracts audio from YouTube, whose official API does not provide it. A linked video plays in sync with the chords, and the analysis uses the file you upload.
 
 ---
 
 ## Security notes and production checklist
 
-Already in place: Argon2 password hashing; opaque session tokens stored only as SHA-256 hashes; an HttpOnly, SameSite=Lax cookie (`Secure` via config); CSRF double-submit on every unsafe `/api` request; strict Pydantic input models (`extra="forbid"` against mass assignment); backend authorization checks everywhere; parameterized queries only (LIKE input escaped); request-size limits; in-memory rate limits on login/register/uploads/contributions; consistent error bodies without stack traces; upload sniffing, random file names and path-traversal guard; uploads deleted after analysis; secrets only in `.env` (git-ignored).
+Already in place: Argon2 password hashing; opaque session tokens stored only as SHA-256 hashes; an HttpOnly, SameSite=Lax cookie (`Secure` via config); CSRF double-submit on every unsafe `/api` request; strict Pydantic input models (`extra="forbid"` against mass assignment); backend authorization checks everywhere; parameterized queries only (LIKE input escaped); request-size limits; in-memory rate limits on login/register/uploads/contributions; consistent error bodies without stack traces; upload sniffing, random file names and path-traversal guard; uploads deleted after analysis; secrets only in `.env` (git-ignored); analysis workers authenticated by hashed bearer tokens; on PostgreSQL, RLS on every table and a least-privilege application role.
 
 Before deploying publicly:
 
 - [ ] Serve over HTTPS and set `CHORDCRAFT_COOKIE_SECURE=true` and `CHORDCRAFT_ENV=production`.
-- [ ] Use PostgreSQL (`CHORDCRAFT_DATABASE_URL`) with regular backups.
+- [ ] Use PostgreSQL (`CHORDCRAFT_DATABASE_URL`) with regular backups: prepared for Supabase, see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 - [ ] Replace the in-memory rate limiter with a shared store (e.g. Redis) when running multiple workers.
 - [ ] Restrict `CHORDCRAFT_CORS_ORIGINS` to your domain (or serve UI and API from the same origin via `serve.ps1`).
 - [ ] Put a reverse proxy in front (request-size limits, timeouts, security headers, CSP).

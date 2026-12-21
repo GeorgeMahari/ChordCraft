@@ -18,7 +18,8 @@ upload ─► ingest ─► separation ─► rhythm ─► chords ─► (compa
 | `lyrics.py` | `Transcriber` interface; faster-whisper with word timestamps, line splitting, removal of repetition loops |
 | `sync.py` | Places each chord above the word being sung and writes the sheet text |
 | `pipeline.py` | Runs the stages. A failed optional stage becomes a warning; the rest of the result is kept |
-| `worker.py`, `jobs.py` | One separate, low-priority process per analysis: real progress, cancel, time limit, reuse, cleanup |
+| `worker.py`, `runner.py` | One separate, low-priority process per analysis: real progress, cancel, time limit, cleanup |
+| `queue.py`, `store.py`, `../worker_agent.py` | Queue in the database with leases, private audio store, and the worker that claims jobs over HTTPS (see [DEPLOYMENT.md](DEPLOYMENT.md)) |
 | `registry.py` | Methods offered by the API. Register new recognizers here |
 
 To use a GPU or a remote service, implement the same interface (`ChordRecognizer`, `Separator`, `Transcriber`) and register it or pass it to `pipeline.run`.
