@@ -1,6 +1,6 @@
 # Publish analysis results to the Catalog
 
-Date: 2026-12-21. Status: approved by the owner in conversation.
+Date: 2026-12-21. Status: approved by the owner, including the general rule for hand-written arrangements (2026-12-22).
 
 ## Intent
 
